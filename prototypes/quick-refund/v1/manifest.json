@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "label": "v1",
+  "kind": "static-html",
+  "title": "Quick Refund Flow v1",
+  "summary": "Initial interactive refund selector with store credit bonus.",
+  "createdAt": "2026-12-10T22:30:00Z",
+  "author": "koto0016",
+  "entryFile": "index.html"
+}
