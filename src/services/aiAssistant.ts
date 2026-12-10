@@ -88,22 +88,66 @@ async function callLiveLlmJson<T>(systemPrompt: string, userPrompt: string): Pro
   return null;
 }
 
+export function detectScope(rawInput: string): BriefScope {
+  const lower = rawInput.toLowerCase();
+  const fullAppSignals = [
+    'entire app',
+    'complete app',
+    'full app',
+    'portal',
+    'platform',
+    'dashboard',
+    'multi-page',
+    'roles',
+    'permissions',
+    'whole app',
+  ];
+  if (fullAppSignals.some((s) => lower.includes(s)) || rawInput.length > 280) {
+    return 'full-app';
+  }
+
+  const tweakSignals = [
+    'move ',
+    'rename ',
+    'color',
+    'spacing',
+    'button',
+    'label',
+    'tweak',
+    'typo',
+    'smaller',
+    'larger',
+    'fix ',
+  ];
+  if (tweakSignals.some((s) => lower.includes(s)) && rawInput.length < 120) {
+    return 'improvement';
+  }
+
+  return 'feature';
+}
+
 export async function generateClarifications(
-  scope: BriefScope,
   rawInput: string
-): Promise<ClarificationQA[]> {
-  const live = await callLiveLlmJson<{ questions: ClarificationQA[] }>(
-    `You represent the Creator & engineering team. Analyze the PM's raw brief (scope: ${scope}). Spot conflicting statements, missing edge cases, data/tracking gaps, or unclear target users. Return JSON: { "questions": [{ "id": "q1", "reason": "Conflict check | Edge case | Data & tracking | Scope boundary", "question": "...", "answer": "" }] } with 2-4 crisp questions.`,
+): Promise<{ scope: BriefScope; questions: ClarificationQA[] }> {
+  const detectedScope = detectScope(rawInput);
+  const live = await callLiveLlmJson<{
+    scope?: BriefScope;
+    questions: ClarificationQA[];
+  }>(
+    `You represent the Creator & engineering team. First auto-detect the scope ("improvement" | "feature" | "full-app") from the PM's raw brief. Then spot conflicting statements, missing edge cases, data/tracking gaps, or unclear target users. Return JSON: { "scope": "improvement" | "feature" | "full-app", "questions": [{ "id": "q1", "reason": "Conflict check | Edge case | Data & tracking | Scope boundary", "question": "...", "answer": "" }] } with 2-3 crisp questions.`,
     rawInput
   ).catch(() => null);
 
   if (live?.questions?.length) {
-    return live.questions.map((q, idx) => ({
-      id: q.id || `q${idx + 1}`,
-      reason: q.reason || 'Clarification',
-      question: q.question,
-      answer: q.answer ?? '',
-    }));
+    return {
+      scope: live.scope ?? detectedScope,
+      questions: live.questions.map((q, idx) => ({
+        id: q.id || `q${idx + 1}`,
+        reason: q.reason || 'Clarification',
+        question: q.question,
+        answer: q.answer ?? '',
+      })),
+    };
   }
 
   // Deterministic context-aware analyzer when running in built-in demo mode
@@ -127,7 +171,7 @@ export async function generateClarifications(
       id: 'q1',
       reason: 'Target user & scope',
       question:
-        scope === 'full-app'
+        detectedScope === 'full-app'
           ? 'Which user roles should have access in v1, and what should stay out of scope for the initial build?'
           : 'Who is the primary user triggering this flow, and what triggers it?',
       answer: '',
@@ -152,17 +196,17 @@ export async function generateClarifications(
     answer: '',
   });
 
-  if (scope === 'full-app' || scope === 'improvement') {
+  if (detectedScope === 'full-app') {
     questions.push({
       id: `q${questions.length + 1}`,
       reason: 'Architecture boundary',
       question:
-        'Does this require persisting shared state across users/APIs, or can v1 validate UX with a stateless prototype first?',
+        'Does this require persisting shared state across users/APIs, or can v1 validate UX first?',
       answer: '',
     });
   }
 
-  return questions.slice(0, 4);
+  return { scope: detectedScope, questions: questions.slice(0, 3) };
 }
 
 export async function synthesizeSpecAndPlan(

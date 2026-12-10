@@ -35,6 +35,12 @@ interface SpeechRecognitionInstance {
   stop(): void;
 }
 
+const SCOPE_LABELS: Record<BriefScope, string> = {
+  improvement: 'Improvement',
+  feature: 'Feature',
+  'full-app': 'Full App',
+};
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -68,7 +74,6 @@ export class StudioApp {
   private authModalError = '';
   private showNewFeatureModal = false;
   private showSpecialistModal = false;
-  private specialistTarget: 'plan' | 'version' = 'plan';
   private showAiModal = false;
 
   // Drafts preserved across renders
@@ -193,7 +198,7 @@ export class StudioApp {
     this.toastTimer = window.setTimeout(() => {
       this.toastMessage = '';
       this.render();
-    }, 3500);
+    }, 3200);
     this.render();
   }
 
@@ -233,9 +238,7 @@ export class StudioApp {
       }
       const status = this.provider.getSyncStatus();
       this.busyAction = null;
-      this.showToast(
-        status === 'live' ? 'Synced with GitHub.' : 'Using offline sample (GitHub unavailable).'
-      );
+      this.showToast(status === 'live' ? 'Synced with GitHub.' : 'Using offline sample.');
     } finally {
       this.busyAction = null;
       this.render();
@@ -256,7 +259,7 @@ export class StudioApp {
     };
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      this.showToast('Voice capture requires Chrome/Edge/Safari SpeechRecognition support.');
+      this.showToast('Voice capture requires Chrome, Edge, or Safari SpeechRecognition.');
       return;
     }
 
@@ -278,7 +281,7 @@ export class StudioApp {
         this.briefDirty = true;
       }
       this.isListening = false;
-      this.showToast('Voice note added to brief.');
+      this.showToast('Voice note added.');
     };
 
     rec.onerror = (ev) => {
@@ -310,7 +313,7 @@ export class StudioApp {
           ${this.showAllComments ? `<span class="tag">v${c.version}</span> ` : ''}
           ${
             c.pin
-              ? `<span class="tag tag-blue">${pinIndex ? `#${pinIndex} • ` : ''}Pin ${c.pin.x.toFixed(
+              ? `<span class="tag tag-blue">${pinIndex ? `#${pinIndex} ` : ''}Pin ${c.pin.x.toFixed(
                   0
                 )}%,${c.pin.y.toFixed(0)}%</span> `
               : ''
@@ -344,19 +347,16 @@ export class StudioApp {
       (feature?.versions.reduce((m, v) => Math.max(m, v.version), 0) ?? 0) + 1;
 
     const planReviews = (feature?.reviews ?? []).filter((r) => r.target === 'plan');
-    const versionReviews = (feature?.reviews ?? []).filter(
-      (r) => r.target === 'version' && r.version === this.activeVersionNum
-    );
 
     this.root.innerHTML = `
       <header class="topbar">
         <div class="brand">
           <span class="brand-logo" aria-hidden="true">V</span>
           <span>Veeva Product Studio</span>
-          <span class="status-pill ${syncStatus === 'live' ? 'status-live' : 'status-fallback'}">
-            <span class="status-dot"></span>${syncStatus === 'live' ? 'GitHub Live' : 'Offline Sample'}
-          </span>
-          ${this.shareMode ? '<span class="tag tag-green">Shared View</span>' : ''}
+          <span class="status-dot-badge ${syncStatus === 'live' ? 'status-live' : 'status-fallback'}" title="${
+            syncStatus === 'live' ? 'Synced with GitHub' : 'Offline sample mode'
+          }"></span>
+          ${this.shareMode ? '<span class="tag tag-green">Shared</span>' : ''}
         </div>
 
         <div class="topbar-controls">
@@ -371,7 +371,7 @@ export class StudioApp {
 
           ${
             !this.shareMode
-              ? `<button type="button" id="new-feature-btn" class="btn btn-sm">+ New</button>`
+              ? `<button type="button" id="new-feature-btn" class="btn btn-icon" title="New feature">+</button>`
               : ''
           }
 
@@ -385,32 +385,32 @@ export class StudioApp {
                       return `<option value="${v.version}" ${
                         v.version === this.activeVersionNum ? 'selected' : ''
                       }>${escapeHtml(v.label)}${isLatest ? ' (Latest)' : ''}${
-                        isApproved ? ' ✓ Approved' : ''
+                        isApproved ? ' ✓' : ''
                       }</option>`;
                     })
                     .join('')
-                : '<option value="1">No versions yet</option>'
+                : '<option value="1">No builds</option>'
             }
           </select>
 
-          <button type="button" id="sync-btn" class="btn btn-sm" title="Refresh from GitHub" ${
+          <button type="button" id="sync-btn" class="btn btn-icon" title="Sync with GitHub" ${
             this.busyAction === 'sync' ? 'disabled' : ''
-          }>${this.busyAction === 'sync' ? 'Syncing...' : '↻ Sync'}</button>
+          }>${this.busyAction === 'sync' ? '…' : '↻'}</button>
 
           ${
             !this.shareMode
-              ? `<button type="button" id="ai-settings-btn" class="btn btn-sm" title="Configure AI provider">${
-                  aiCfg.provider === 'builtin' ? '⚙ AI: Demo' : `⚙ AI: ${escapeHtml(aiCfg.provider)}`
-                }</button>
+              ? `<button type="button" id="ai-settings-btn" class="btn btn-icon" title="AI Settings (${
+                  aiCfg.provider === 'builtin' ? 'Demo' : escapeHtml(aiCfg.provider)
+                })">⚙</button>
                  <button type="button" id="approve-btn" class="btn btn-success btn-sm" ${
                    !hasVersion || this.busyAction === 'approve' ? 'disabled' : ''
                  }>${this.busyAction === 'approve' ? 'Approving...' : 'Approve &amp; Share'}</button>`
-              : `<button type="button" id="exit-share-btn" class="btn btn-sm">Open Workspace</button>`
+              : `<button type="button" id="exit-share-btn" class="btn btn-sm">Open Studio</button>`
           }
 
           ${
             this.user
-              ? `<button type="button" id="signout-btn" class="btn btn-sm btn-user">
+              ? `<button type="button" id="signout-btn" class="btn btn-sm btn-user" title="Sign out">
                   ${
                     this.user.avatarUrl
                       ? `<img src="${escapeHtml(this.user.avatarUrl)}" alt="" class="user-avatar" />`
@@ -418,7 +418,7 @@ export class StudioApp {
                   }
                   <span>@${escapeHtml(this.user.login)}</span>
                 </button>`
-              : `<button type="button" id="signin-btn" class="btn btn-primary btn-sm">Sign in with GitHub</button>`
+              : `<button type="button" id="signin-btn" class="btn btn-primary btn-sm">Sign in</button>`
           }
         </div>
       </header>
@@ -428,10 +428,10 @@ export class StudioApp {
           ? `<div class="banner">
               <div class="banner-left">
                 <span class="tag tag-green">✓ Approved ${escapeHtml(version?.label ?? '')}</span>
-                <span>${feature.approvedBy ? `by @${escapeHtml(feature.approvedBy)} — ` : ''}Shareable link: <code>${escapeHtml(shareUrl)}</code></span>
+                <code>${escapeHtml(shareUrl)}</code>
               </div>
               <div class="banner-actions">
-                <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noreferrer" class="btn btn-sm">Open Share View</a>
+                <a href="${escapeHtml(shareUrl)}" target="_blank" rel="noreferrer" class="btn btn-sm">Open</a>
                 <button type="button" id="copy-share-btn" class="btn btn-sm btn-primary">Copy Link</button>
               </div>
             </div>`
@@ -442,62 +442,45 @@ export class StudioApp {
         <section class="panel brief-panel">
           <div class="panel-header">
             <div class="panel-title-group">
-              <span class="panel-title">1. PM Intake &amp; Spec</span>
+              <span class="panel-title">Brief</span>
               ${this.briefDirty ? '<span class="tag tag-amber">Unsaved</span>' : ''}
             </div>
-            ${
-              feature?.issueNumber
-                ? `<a href="${escapeHtml(feature.issueUrl ?? '#')}" target="_blank" rel="noreferrer" class="tag tag-blue">Issue #${feature.issueNumber} ↗</a>`
-                : `<span class="tag">Sample Draft</span>`
-            }
-          </div>
-          <div class="panel-body">
-            <div class="scope-row" role="group" aria-label="Brief scope">
-              ${(
-                [
-                  ['improvement', 'Improvement'],
-                  ['feature', 'Feature'],
-                  ['full-app', 'Full App'],
-                ] as Array<[BriefScope, string]>
-              )
-                .map(
-                  ([val, label]) =>
-                    `<button type="button" class="scope-pill ${
-                      this.draftBrief.scope === val ? 'scope-pill-active' : ''
-                    }" data-scope="${val}">${label}</button>`
-                )
-                .join('')}
+            <div class="panel-title-group">
+              ${
+                this.briefDirty
+                  ? `<button type="button" id="save-brief-btn" class="btn btn-sm" ${
+                      this.busyAction === 'save-brief' ? 'disabled' : ''
+                    }>${this.busyAction === 'save-brief' ? 'Saving...' : 'Save'}</button>`
+                  : ''
+              }
+              ${
+                feature?.issueNumber
+                  ? `<a href="${escapeHtml(feature.issueUrl ?? '#')}" target="_blank" rel="noreferrer" class="tag tag-blue">#${feature.issueNumber} ↗</a>`
+                  : ''
+              }
             </div>
+          </div>
 
-            <div class="field-group">
-              <div class="field-label-row">
-                <label for="raw-brief-input">Describe what you want to build</label>
-                <button type="button" id="voice-btn" class="btn btn-sm ${
-                  this.isListening ? 'btn-active' : ''
-                }">${this.isListening ? '● Listening...' : '🎤 Voice'}</button>
-              </div>
-              <textarea id="raw-brief-input" class="raw-brief-textarea" placeholder="Write or dictate anything — a small fix, a set of improvements, or a whole app idea...">${escapeHtml(
+          <div class="panel-body">
+            <div class="brief-input-wrap">
+              <textarea id="raw-brief-input" class="raw-brief-textarea" placeholder="Write or dictate what you want to build — a small tweak, a feature, or an entire app...">${escapeHtml(
                 this.draftBrief.rawInput
               )}</textarea>
+              <button type="button" id="voice-btn" class="voice-fab ${
+                this.isListening ? 'voice-fab-active' : ''
+              }" title="Dictate brief with voice">${this.isListening ? '●' : '🎤'}</button>
             </div>
 
-            <div class="brief-actions-row">
-              <button type="button" id="clarify-btn" class="btn btn-primary" ${
-                this.busyAction === 'clarify' ? 'disabled' : ''
-              }>${
-                this.busyAction === 'clarify' ? 'Analyzing...' : '✨ Clarify with AI'
-              }</button>
-              <button type="button" id="save-brief-btn" class="btn" ${
-                this.busyAction === 'save-brief' ? 'disabled' : ''
-              }>${this.busyAction === 'save-brief' ? 'Saving...' : 'Save to GitHub'}</button>
-            </div>
+            <button type="button" id="clarify-btn" class="btn btn-primary" style="width:100%;" ${
+              this.busyAction === 'clarify' ? 'disabled' : ''
+            }>${this.busyAction === 'clarify' ? 'Analyzing...' : 'Clarify with AI'}</button>
 
             ${
               this.draftBrief.clarifications.length > 0
                 ? `<div class="subcard">
                     <div class="subcard-header">
-                      <span>AI Clarifications (Creator Intake)</span>
-                      <span class="tag tag-blue">${this.draftBrief.clarifications.length} questions</span>
+                      <span>Clarifications</span>
+                      <span class="tag">${escapeHtml(SCOPE_LABELS[this.draftBrief.scope])}</span>
                     </div>
                     <div class="qa-list">
                       ${this.draftBrief.clarifications
@@ -507,7 +490,7 @@ export class StudioApp {
                               <span class="tag tag-amber">${escapeHtml(q.reason)}</span>
                               <span>${escapeHtml(q.question)}</span>
                             </div>
-                            <input type="text" class="qa-answer-input" data-qa-idx="${idx}" placeholder="Answer to resolve..." value="${escapeHtml(
+                            <input type="text" class="qa-answer-input" data-qa-idx="${idx}" placeholder="Your answer..." value="${escapeHtml(
                               q.answer
                             )}" />
                           </div>`
@@ -518,7 +501,7 @@ export class StudioApp {
                       this.busyAction === 'lock-spec' ? 'disabled' : ''
                     }>${
                       this.busyAction === 'lock-spec'
-                        ? 'Deriving Spec & Plan...'
+                        ? 'Locking Spec...'
                         : 'Lock Requirements &amp; Draft Plan →'
                     }</button>
                   </div>`
@@ -529,31 +512,21 @@ export class StudioApp {
               this.draftBrief.spec
                 ? `<div class="subcard spec-card">
                     <div class="subcard-header">
-                      <span>Derived Requirements Spec</span>
-                      <span class="tag tag-green">Locked ✓</span>
+                      <span>Requirements</span>
+                      <div class="panel-title-group">
+                        <span class="tag">${escapeHtml(SCOPE_LABELS[this.draftBrief.scope])}</span>
+                        <span class="tag tag-green">Locked ✓</span>
+                      </div>
                     </div>
-                    <div class="spec-block">
-                      <strong>Customer &amp; Goal:</strong> ${escapeHtml(
-                        this.draftBrief.spec.customerAndGoal
-                      )}
-                    </div>
-                    <div class="spec-block">
-                      <strong>Capabilities:</strong>
-                      <ul>${this.draftBrief.spec.capabilities
+                    <div class="spec-block">${escapeHtml(this.draftBrief.spec.customerAndGoal)}</div>
+                    <ul class="spec-list">
+                      ${this.draftBrief.spec.capabilities
                         .map((c) => `<li>${escapeHtml(c)}</li>`)
-                        .join('')}</ul>
-                    </div>
-                    <div class="spec-block">
-                      <strong>Edge Cases &amp; Metrics:</strong>
-                      <ul>
-                        ${this.draftBrief.spec.edgeCases
-                          .map((e) => `<li>${escapeHtml(e)}</li>`)
-                          .join('')}
-                        ${this.draftBrief.spec.successCriteria
-                          .map((s) => `<li><em>Metric:</em> ${escapeHtml(s)}</li>`)
-                          .join('')}
-                      </ul>
-                    </div>
+                        .join('')}
+                      ${this.draftBrief.spec.edgeCases
+                        .map((e) => `<li class="muted">${escapeHtml(e)}</li>`)
+                        .join('')}
+                    </ul>
                   </div>`
                 : ''
             }
@@ -563,35 +536,33 @@ export class StudioApp {
         <section class="panel preview-panel">
           <div class="panel-header">
             <div class="panel-title-group">
-              <span class="panel-title">Creator Studio</span>
-              ${version ? `<span class="tag tag-blue">${escapeHtml(version.kind)}</span>` : ''}
+              ${
+                !this.shareMode
+                  ? `<div class="tab-group">
+                      <button type="button" id="tab-plan-btn" class="btn btn-sm ${
+                        this.studioTab === 'plan' ? 'btn-active' : ''
+                      }">Plan</button>
+                      <button type="button" id="tab-build-btn" class="btn btn-sm ${
+                        this.studioTab === 'build' ? 'btn-active' : ''
+                      }">Build</button>
+                      <button type="button" id="tab-preview-btn" class="btn btn-sm ${
+                        this.studioTab === 'preview' ? 'btn-active' : ''
+                      }">Preview</button>
+                    </div>`
+                  : '<span class="panel-title">Prototype</span>'
+              }
               ${version ? `<span class="tag">${escapeHtml(version.label)}</span>` : ''}
               ${
-                this.draftPlan.greenlitBy
+                this.draftPlan.greenlitBy && this.studioTab === 'plan'
                   ? `<span class="tag tag-green">Greenlit ✓</span>`
                   : ''
               }
             </div>
             ${
-              !this.shareMode
-                ? `<div class="tab-group">
-                    <button type="button" id="tab-plan-btn" class="btn btn-sm ${
-                      this.studioTab === 'plan' ? 'btn-active' : ''
-                    }">Plan &amp; Experts</button>
-                    <button type="button" id="tab-build-btn" class="btn btn-sm ${
-                      this.studioTab === 'build' ? 'btn-active' : ''
-                    }">Build &amp; Prompts</button>
-                    <button type="button" id="tab-preview-btn" class="btn btn-sm ${
-                      this.studioTab === 'preview' ? 'btn-active' : ''
-                    }">Preview &amp; E2E</button>
-                    ${
-                      this.studioTab === 'preview' && hasVersion
-                        ? `<button type="button" id="pin-mode-btn" class="btn btn-sm ${
-                            this.pinMode ? 'btn-active' : ''
-                          }">${this.pinMode ? 'Click preview...' : '📍 Pin'}</button>`
-                        : ''
-                    }
-                  </div>`
+              !this.shareMode && this.studioTab === 'preview' && hasVersion
+                ? `<button type="button" id="pin-mode-btn" class="btn btn-sm ${
+                    this.pinMode ? 'btn-active' : ''
+                  }">${this.pinMode ? 'Click preview...' : '📍 Pin'}</button>`
                 : ''
             }
           </div>
@@ -600,12 +571,9 @@ export class StudioApp {
             this.studioTab === 'plan' && !this.shareMode
               ? `<div class="studio-scroll">
                   <div class="plan-header-bar">
-                    <div>
-                      <strong>AI Implementation Plan</strong>
-                      <div class="muted" style="font-size:12px;">Review AI suggestions, call Data / Architecture / Design experts, then greenlight.</div>
-                    </div>
-                    <div style="display:flex;gap:6px;">
-                      <button type="button" id="call-plan-expert-btn" class="btn btn-sm">Call Expert on Plan</button>
+                    <span class="muted" style="font-size:12px;">AI plan — invite experts to review critical parts, then greenlight.</span>
+                    <div class="tab-group">
+                      <button type="button" id="call-plan-expert-btn" class="btn btn-sm">Call Expert</button>
                       <button type="button" id="greenlight-btn" class="btn btn-success btn-sm" ${
                         this.busyAction === 'greenlight' ? 'disabled' : ''
                       }>${
@@ -613,7 +581,7 @@ export class StudioApp {
                           ? 'Greenlighting...'
                           : this.draftPlan.greenlitBy
                             ? 'Greenlit ✓'
-                            : 'Greenlight Plan →'
+                            : 'Greenlight →'
                       }</button>
                     </div>
                   </div>
@@ -624,28 +592,24 @@ export class StudioApp {
                       <textarea id="plan-arch">${escapeHtml(this.draftPlan.architecture)}</textarea>
                     </div>
                     <div class="field-group">
-                      <label for="plan-data">Data Model &amp; Analytics Events</label>
+                      <label for="plan-data">Data &amp; Events</label>
                       <textarea id="plan-data">${escapeHtml(this.draftPlan.dataModel)}</textarea>
                     </div>
                     <div class="field-group">
-                      <label for="plan-ui">UI &amp; Interaction Flow</label>
+                      <label for="plan-ui">UI Flow</label>
                       <textarea id="plan-ui">${escapeHtml(this.draftPlan.uiFlow)}</textarea>
                     </div>
                     <div class="field-group">
-                      <label for="plan-test">E2E Test Strategy</label>
+                      <label for="plan-test">E2E Tests</label>
                       <textarea id="plan-test">${escapeHtml(this.draftPlan.testStrategy)}</textarea>
                     </div>
                   </div>
-                  <button type="button" id="save-plan-btn" class="btn btn-sm" ${
-                    this.busyAction === 'save-brief' ? 'disabled' : ''
-                  }>Save Plan Edits to GitHub</button>
 
-                  <div class="reviews-section">
-                    <div class="reviews-heading">Expert Reviews on Plan (${planReviews.length})</div>
-                    ${
-                      planReviews.length === 0
-                        ? `<div class="muted" style="font-size:12px;">No experts paged yet. Click <strong>Call Expert on Plan</strong> to invite Data PM, System Architect, or Designer.</div>`
-                        : `<div class="reviews-list">
+                  ${
+                    planReviews.length > 0
+                      ? `<div class="reviews-section">
+                          <div class="reviews-heading">Expert Reviews</div>
+                          <div class="reviews-list">
                             ${planReviews
                               .map(
                                 (r) => `<div class="review-card">
@@ -663,44 +627,36 @@ export class StudioApp {
                                 </div>`
                               )
                               .join('')}
-                          </div>`
-                    }
-                  </div>
+                          </div>
+                        </div>`
+                      : ''
+                  }
                 </div>`
               : this.studioTab === 'build' && !this.shareMode
                 ? `<div class="creator-editor">
                     <div class="prompt-refine-bar">
-                      <input id="ai-prompt-input" type="text" placeholder="Ask AI to refine design or generate code (e.g., Add Damaged item option & live total)..." value="${escapeHtml(
+                      <input id="ai-prompt-input" type="text" placeholder="Prompt AI to refine or generate (e.g., Add Damaged item & live total)..." value="${escapeHtml(
                         this.aiRefinePrompt
                       )}" />
                       <button type="button" id="ai-refine-btn" class="btn btn-primary btn-sm" ${
                         this.busyAction === 'refine' ? 'disabled' : ''
-                      }>${this.busyAction === 'refine' ? 'Generating...' : '✨ Apply Prompt'}</button>
-                      ${
-                        this.activeSlug === 'quick-refund'
-                          ? `<button type="button" id="load-v2-sample-btn" class="btn btn-sm">Sample v2</button>`
-                          : ''
-                      }
+                      }>${this.busyAction === 'refine' ? 'Applying...' : 'Apply'}</button>
                     </div>
 
                     <div class="creator-toolbar">
-                      <div class="creator-toolbar-left">
-                        <label for="creator-kind">Artifact:</label>
-                        <select id="creator-kind">
-                          <option value="static-html" ${
-                            this.creatorKind === 'static-html' ? 'selected' : ''
-                          }>Static HTML Prototype</option>
-                          <option value="graphic" ${
-                            this.creatorKind === 'graphic' ? 'selected' : ''
-                          }>Graphic / Mockup Image</option>
-                        </select>
-                      </div>
-                      <button type="button" id="call-version-expert-btn" class="btn btn-sm">Call Expert on Build</button>
+                      <select id="creator-kind" aria-label="Artifact type">
+                        <option value="static-html" ${
+                          this.creatorKind === 'static-html' ? 'selected' : ''
+                        }>HTML Prototype</option>
+                        <option value="graphic" ${
+                          this.creatorKind === 'graphic' ? 'selected' : ''
+                        }>Graphic / Mockup</option>
+                      </select>
+                      <input id="creator-summary" type="text" style="flex:1;" placeholder="Release note for v${nextVersionNumber}..." value="${escapeHtml(
+                        this.creatorSummary
+                      )}" />
                     </div>
 
-                    <input id="creator-summary" type="text" placeholder="Release note for v${nextVersionNumber}..." value="${escapeHtml(
-                      this.creatorSummary
-                    )}" />
                     ${
                       this.creatorKind === 'graphic'
                         ? `<div class="graphic-upload-box">
@@ -708,7 +664,7 @@ export class StudioApp {
                             ${
                               this.creatorImageDataUrl
                                 ? `<img src="${this.creatorImageDataUrl}" alt="Selected mockup preview" class="graphic-upload-preview" />`
-                                : `<span class="muted">Choose a PNG, JPG, or SVG mockup to preview and publish.</span>`
+                                : `<span class="muted">Choose a PNG, JPG, or SVG graphic.</span>`
                             }
                           </div>`
                         : `<textarea id="creator-html" aria-label="Prototype HTML" spellcheck="false">${escapeHtml(
@@ -720,7 +676,7 @@ export class StudioApp {
                     }>${
                       this.busyAction === 'publish'
                         ? `Publishing v${nextVersionNumber}...`
-                        : `Publish v${nextVersionNumber} &amp; Open Preview`
+                        : `Publish v${nextVersionNumber}`
                     }</button>
                   </div>`
                 : `<div class="preview-wrapper">
@@ -729,10 +685,10 @@ export class StudioApp {
                         !hasVersion
                           ? `<div class="empty-state">
                               <div class="empty-title">No prototype published yet</div>
-                              <p>Review the spec, greenlight the plan, or generate <strong>v1</strong> in Build &amp; Prompts.</p>
+                              <p>Generate or write <strong>v1</strong> in the Build tab.</p>
                               ${
                                 !this.shareMode
-                                  ? `<button type="button" id="empty-to-build-btn" class="btn btn-primary">Go to Build &amp; Prompts</button>`
+                                  ? `<button type="button" id="empty-to-build-btn" class="btn btn-primary">Open Build</button>`
                                   : ''
                               }
                             </div>`
@@ -768,32 +724,22 @@ export class StudioApp {
                       hasVersion && !this.shareMode
                         ? `<div class="e2e-bar">
                             <div class="e2e-summary">
-                              <span class="e2e-title">E2E Verification (${escapeHtml(
-                                version?.label ?? 'v1'
-                              )}):</span>
+                              <span class="e2e-title">E2E</span>
                               ${
                                 e2eResult
-                                  ? `<span class="tag ${
+                                  ? `<button type="button" id="toggle-e2e-details-btn" class="tag ${
                                       e2eResult.passed ? 'tag-green' : 'tag-amber'
-                                    }">${
+                                    }" style="border:0;cursor:pointer;">${
                                       e2eResult.passed
                                         ? `✓ ${e2eResult.passedCount}/${e2eResult.total} Passed`
                                         : `✗ ${e2eResult.passedCount}/${e2eResult.total} Failed`
-                                    }</span>
-                                    <button type="button" id="toggle-e2e-details-btn" class="btn btn-sm">${
-                                      this.showE2EDetails ? 'Hide Details' : 'View Steps'
                                     }</button>`
-                                  : `<span class="muted" style="font-size:12px;">Not verified yet</span>`
-                              }
-                              ${
-                                versionReviews.length > 0
-                                  ? `<span class="tag tag-blue">${versionReviews.length} expert review(s)</span>`
-                                  : ''
+                                  : `<span class="muted" style="font-size:12px;">Not verified</span>`
                               }
                             </div>
-                            <button type="button" id="run-e2e-btn" class="btn btn-sm btn-primary" ${
+                            <button type="button" id="run-e2e-btn" class="btn btn-sm" ${
                               this.busyAction === 'e2e' ? 'disabled' : ''
-                            }>${this.busyAction === 'e2e' ? 'Running E2E...' : '▶ Run E2E Tests'}</button>
+                            }>${this.busyAction === 'e2e' ? 'Running...' : '▶ Run E2E'}</button>
                           </div>
                           ${
                             this.showE2EDetails && e2eResult
@@ -821,18 +767,18 @@ export class StudioApp {
         <section class="panel feedback-panel">
           <div class="panel-header">
             <div class="panel-title-group">
-              <span class="panel-title">Feedback &amp; Activity ${
-                this.showAllComments
-                  ? `(All • ${allComments.length})`
-                  : `on ${escapeHtml(version?.label ?? 'v1')} (${commentsForVersion.length})`
-              }</span>
-              <button type="button" id="toggle-comments-scope-btn" class="btn btn-sm">
-                ${
-                  this.showAllComments
-                    ? `Show ${escapeHtml(version?.label ?? 'v1')} only`
-                    : `Show all (${allComments.length})`
-                }
-              </button>
+              <span class="panel-title">Feedback (${displayedComments.length})</span>
+              ${
+                allComments.length > commentsForVersion.length
+                  ? `<button type="button" id="toggle-comments-scope-btn" class="btn btn-sm">
+                      ${
+                        this.showAllComments
+                          ? `${escapeHtml(version?.label ?? 'v1')} only`
+                          : `All (${allComments.length})`
+                      }
+                    </button>`
+                  : ''
+              }
             </div>
             ${
               this.pendingPin
@@ -841,14 +787,14 @@ export class StudioApp {
                   )}%, ${this.pendingPin.y.toFixed(
                     0
                   )}%) <button type="button" id="clear-pin-btn" class="pin-clear-btn" aria-label="Clear pin">×</button></span>`
-                : `<span class="muted" style="font-size:11px;">Comments, expert reviews, greenlights, and E2E checks sync to GitHub Issue</span>`
+                : ''
             }
           </div>
           <div class="feedback-body">
             <div class="comments-list" id="comments-list">
               ${
                 displayedComments.length === 0
-                  ? `<div class="muted" style="font-size:13px;">No feedback yet. Try the prototype and post a note below.</div>`
+                  ? `<div class="muted" style="font-size:13px;">No comments yet.</div>`
                   : displayedComments
                       .map((c) => {
                         const pinIdx = c.pin
@@ -862,10 +808,10 @@ export class StudioApp {
             <form id="comment-form" class="feedback-form">
               <input id="comment-input" type="text" value="${escapeHtml(
                 this.draftComment
-              )}" placeholder="Leave feedback on ${escapeHtml(version?.label ?? 'v1')}..." />
+              )}" placeholder="Comment on ${escapeHtml(version?.label ?? 'v1')}..." />
               <button type="submit" class="btn btn-primary" ${
                 this.busyAction === 'comment' ? 'disabled' : ''
-              }>${this.busyAction === 'comment' ? 'Posting...' : 'Post Feedback'}</button>
+              }>${this.busyAction === 'comment' ? 'Posting...' : 'Post'}</button>
             </form>
           </div>
         </section>
@@ -876,14 +822,14 @@ export class StudioApp {
           ? `<div class="modal-backdrop" data-modal-backdrop="auth">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
                 <h3 id="auth-modal-title">Sign in with GitHub</h3>
-                <p>Paste a fine-grained GitHub Personal Access Token with <strong>Contents (Read &amp; Write)</strong> and <strong>Issues (Read &amp; Write)</strong> on <code>veeva-product-studio</code>. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create token on GitHub ↗</a></p>
+                <p>Paste a fine-grained token with <strong>Contents</strong> and <strong>Issues</strong> (Read &amp; Write) on <code>veeva-product-studio</code>. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create token ↗</a></p>
                 <input id="github-token-input" type="password" placeholder="github_pat_..." style="width:100%;margin-bottom:8px;" />
                 ${this.authModalError ? `<div class="form-error">${escapeHtml(this.authModalError)}</div>` : ''}
                 <div class="modal-actions">
                   <button type="button" id="close-auth-btn" class="btn">Cancel</button>
                   <button type="button" id="submit-auth-btn" class="btn btn-primary" ${
                     this.busyAction === 'signin' ? 'disabled' : ''
-                  }>${this.busyAction === 'signin' ? 'Connecting...' : 'Connect GitHub'}</button>
+                  }>${this.busyAction === 'signin' ? 'Connecting...' : 'Connect'}</button>
                 </div>
               </div>
             </div>`
@@ -894,12 +840,12 @@ export class StudioApp {
         this.showAiModal
           ? `<div class="modal-backdrop" data-modal-backdrop="ai">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
-                <h3 id="ai-modal-title">AI Assistant Settings</h3>
-                <p>Built-in Demo Mode works offline with zero setup. Optionally connect your own Gemini or OpenAI key (saved only in your browser).</p>
+                <h3 id="ai-modal-title">AI Settings</h3>
+                <p>Built-in Demo Mode works offline. Optionally connect your Gemini or OpenAI key.</p>
                 <div class="field-group">
                   <label for="ai-provider-select">Provider</label>
                   <select id="ai-provider-select" style="width:100%;">
-                    <option value="builtin" ${aiCfg.provider === 'builtin' ? 'selected' : ''}>Built-in Demo Engine (Zero setup)</option>
+                    <option value="builtin" ${aiCfg.provider === 'builtin' ? 'selected' : ''}>Built-in Demo Mode</option>
                     <option value="gemini" ${aiCfg.provider === 'gemini' ? 'selected' : ''}>Google Gemini API</option>
                     <option value="openai" ${aiCfg.provider === 'openai' ? 'selected' : ''}>OpenAI API</option>
                   </select>
@@ -909,12 +855,12 @@ export class StudioApp {
                   <input id="ai-key-input" type="password" value="${escapeHtml(aiCfg.apiKey)}" placeholder="AIza... or sk-..." style="width:100%;" />
                 </div>
                 <div class="field-group">
-                  <label for="ai-model-input">Model (optional override)</label>
+                  <label for="ai-model-input">Model (optional)</label>
                   <input id="ai-model-input" type="text" value="${escapeHtml(aiCfg.model)}" placeholder="gemini-2.5-flash or gpt-4o-mini" style="width:100%;" />
                 </div>
                 <div class="modal-actions">
                   <button type="button" id="close-ai-btn" class="btn">Cancel</button>
-                  <button type="button" id="save-ai-btn" class="btn btn-primary">Save AI Settings</button>
+                  <button type="button" id="save-ai-btn" class="btn btn-primary">Save</button>
                 </div>
               </div>
             </div>`
@@ -926,7 +872,7 @@ export class StudioApp {
           ? `<div class="modal-backdrop" data-modal-backdrop="new-feature">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="new-feature-title-h">
                 <h3 id="new-feature-title-h">New Initiative</h3>
-                <p>Start a new improvement, feature, or full app brief.</p>
+                <p>Start a new brief in Veeva Product Studio.</p>
                 <input id="new-feature-title" type="text" placeholder="Title (e.g., Customer Loyalty Portal)" style="width:100%;margin-bottom:12px;" />
                 <div class="modal-actions">
                   <button type="button" id="close-new-feature-btn" class="btn">Cancel</button>
@@ -943,19 +889,15 @@ export class StudioApp {
         this.showSpecialistModal
           ? `<div class="modal-backdrop" data-modal-backdrop="specialist">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="specialist-title-h">
-                <h3 id="specialist-title-h">Call in a Specialist</h3>
-                <p>Invite an expert to review critical elements of the <strong>${
-                  this.specialistTarget === 'plan'
-                    ? 'AI Implementation Plan'
-                    : escapeHtml(version?.label ?? 'v1')
-                }</strong>.</p>
+                <h3 id="specialist-title-h">Call Expert</h3>
+                <p>Invite a specialist to review the implementation plan.</p>
                 <div class="field-group">
-                  <label for="specialist-role">Specialist Role</label>
+                  <label for="specialist-role">Role</label>
                   <select id="specialist-role" style="width:100%;">
-                    <option value="Data PM">Data PM (metrics, schema &amp; events)</option>
-                    <option value="System Architect">System Architect (APIs, scaling &amp; boundaries)</option>
-                    <option value="Designer">Designer (UX &amp; visual polish)</option>
-                    <option value="Security">Security (auth &amp; compliance)</option>
+                    <option value="Data PM">Data PM</option>
+                    <option value="System Architect">System Architect</option>
+                    <option value="Designer">Designer</option>
+                    <option value="Security">Security</option>
                   </select>
                 </div>
                 <div class="field-group">
@@ -963,14 +905,14 @@ export class StudioApp {
                   <input id="specialist-assignee" type="text" placeholder="@teammate" style="width:100%;" />
                 </div>
                 <div class="field-group">
-                  <label for="specialist-note">Critical question or element to review</label>
-                  <textarea id="specialist-note" placeholder="e.g., Verify refund idempotency key and event tracking fields"></textarea>
+                  <label for="specialist-note">What should they review?</label>
+                  <textarea id="specialist-note" placeholder="e.g., Verify refund idempotency & tracking events"></textarea>
                 </div>
                 <div class="modal-actions">
                   <button type="button" id="close-specialist-btn" class="btn">Cancel</button>
                   <button type="button" id="submit-specialist-btn" class="btn btn-primary" ${
                     this.busyAction === 'specialist' ? 'disabled' : ''
-                  }>${this.busyAction === 'specialist' ? 'Requesting...' : 'Request Review'}</button>
+                  }>${this.busyAction === 'specialist' ? 'Sending...' : 'Request Review'}</button>
                 </div>
               </div>
             </div>`
@@ -980,7 +922,6 @@ export class StudioApp {
       ${this.toastMessage ? `<div class="status-toast" role="status">${escapeHtml(this.toastMessage)}</div>` : ''}
     `;
 
-    // Set iframe srcdoc after DOM render so scripts run cleanly
     const iframe = document.getElementById('prototype-frame') as HTMLIFrameElement | null;
     if (iframe && version?.kind === 'static-html') {
       iframe.srcdoc = version.htmlContent ?? '';
@@ -1023,15 +964,6 @@ export class StudioApp {
       void this.refreshFromProvider();
     });
 
-    // Scope pills
-    document.querySelectorAll<HTMLElement>('[data-scope]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.draftBrief.scope = btn.dataset.scope as BriefScope;
-        this.briefDirty = true;
-        this.render();
-      });
-    });
-
     document.getElementById('raw-brief-input')?.addEventListener('input', (e) => {
       this.draftBrief.rawInput = (e.target as HTMLTextAreaElement).value;
       this.briefDirty = true;
@@ -1053,19 +985,18 @@ export class StudioApp {
 
     document.getElementById('clarify-btn')?.addEventListener('click', async () => {
       if (!this.draftBrief.rawInput.trim()) {
-        this.showToast('Write or dictate a brief first so AI can analyze it.');
+        this.showToast('Write or dictate a brief first.');
         return;
       }
       this.busyAction = 'clarify';
       this.render();
       try {
-        this.draftBrief.clarifications = await generateClarifications(
-          this.draftBrief.scope,
-          this.draftBrief.rawInput
-        );
+        const result = await generateClarifications(this.draftBrief.rawInput);
+        this.draftBrief.scope = result.scope;
+        this.draftBrief.clarifications = result.questions;
         this.briefDirty = true;
         this.busyAction = null;
-        this.showToast('AI generated clarifying questions to lock requirements.');
+        this.showToast(`Detected ${SCOPE_LABELS[result.scope]} — answer below to lock spec.`);
       } catch (err) {
         this.busyAction = null;
         this.showToast(err instanceof Error ? err.message : 'Clarification failed');
@@ -1094,11 +1025,11 @@ export class StudioApp {
           );
           this.briefDirty = false;
           this.busyAction = null;
-          this.showToast('Requirements locked & Plan saved to GitHub.');
+          this.showToast('Spec locked & Plan saved to GitHub.');
         } else {
           this.briefDirty = true;
           this.busyAction = null;
-          this.showToast('Requirements locked & Plan drafted! Sign in to save to GitHub.');
+          this.showToast('Spec locked & Plan drafted.');
         }
       } catch (err) {
         this.busyAction = null;
@@ -1120,7 +1051,7 @@ export class StudioApp {
         );
         this.briefDirty = false;
         this.busyAction = null;
-        this.showToast('Brief & Spec saved to GitHub Issue.');
+        this.showToast('Saved to GitHub.');
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1161,26 +1092,6 @@ export class StudioApp {
       this.draftPlan.testStrategy = (e.target as HTMLTextAreaElement).value;
     });
 
-    document.getElementById('save-plan-btn')?.addEventListener('click', async () => {
-      const feature = this.getActiveFeature();
-      if (!feature) return;
-      this.busyAction = 'save-brief';
-      this.render();
-      try {
-        await this.provider.saveBriefAndPlan(
-          feature.slug,
-          feature.title,
-          this.draftBrief,
-          this.draftPlan
-        );
-        this.busyAction = null;
-        this.showToast('Implementation plan saved to GitHub.');
-      } catch (err) {
-        this.busyAction = null;
-        this.handleAuthError(err);
-      }
-    });
-
     document.getElementById('greenlight-btn')?.addEventListener('click', async () => {
       const feature = this.getActiveFeature();
       if (!feature) return;
@@ -1193,14 +1104,14 @@ export class StudioApp {
           this.draftPlan = structuredClone(feature.plan ?? this.draftPlan);
           this.studioTab = 'build';
           this.busyAction = null;
-          this.showToast('Plan greenlit! Ready to build & refine.');
+          this.showToast('Plan greenlit!');
         } else {
           this.draftPlan.greenlitBy = 'local-creator';
           this.draftPlan.greenlitAt = new Date().toISOString();
           feature.plan = structuredClone(this.draftPlan);
           this.studioTab = 'build';
           this.busyAction = null;
-          this.showToast('Plan greenlit locally! Sign in to record on GitHub.');
+          this.showToast('Plan greenlit!');
         }
       } catch (err) {
         this.busyAction = null;
@@ -1208,7 +1119,7 @@ export class StudioApp {
       }
     });
 
-    // AI prompt refine in Build tab
+    // Build & Prompts
     document.getElementById('ai-prompt-input')?.addEventListener('input', (e) => {
       this.aiRefinePrompt = (e.target as HTMLInputElement).value;
     });
@@ -1231,18 +1142,11 @@ export class StudioApp {
         this.creatorSummary = res.summary;
         this.aiRefinePrompt = '';
         this.busyAction = null;
-        this.showToast('AI updated prototype HTML! Review & Publish when ready.');
+        this.showToast('Updated prototype HTML.');
       } catch (err) {
         this.busyAction = null;
-        this.showToast(err instanceof Error ? err.message : 'Prompt refine failed');
+        this.showToast(err instanceof Error ? err.message : 'Prompt failed');
       }
-    });
-
-    document.getElementById('load-v2-sample-btn')?.addEventListener('click', () => {
-      this.creatorKind = 'static-html';
-      this.creatorHtml = SAMPLE_V2_TEMPLATE_HTML;
-      this.creatorSummary = 'Added Damaged item reason and live refund total.';
-      this.render();
     });
 
     document.getElementById('creator-kind')?.addEventListener('change', (e) => {
@@ -1270,11 +1174,11 @@ export class StudioApp {
       const feature = this.getActiveFeature();
       if (!feature) return;
       if (this.creatorKind === 'graphic' && !this.creatorImageDataUrl) {
-        this.showToast('Please select a PNG, JPG, or SVG graphic first.');
+        this.showToast('Select a PNG, JPG, or SVG graphic first.');
         return;
       }
       if (this.creatorKind === 'static-html' && !this.creatorHtml.trim()) {
-        this.showToast('Enter or AI-generate prototype HTML before publishing.');
+        this.showToast('Enter or generate HTML before publishing.');
         return;
       }
       this.busyAction = 'publish';
@@ -1293,7 +1197,7 @@ export class StudioApp {
         this.creatorSummary = '';
         this.syncUrlParams();
         this.busyAction = null;
-        this.showToast(`Published ${published.label} to GitHub!`);
+        this.showToast(`Published ${published.label}!`);
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1314,8 +1218,8 @@ export class StudioApp {
         this.busyAction = null;
         this.showToast(
           result.passed
-            ? `E2E Passed (${result.passedCount}/${result.total} checks)!`
-            : `E2E found issues (${result.passedCount}/${result.total}).`
+            ? `E2E Passed (${result.passedCount}/${result.total})!`
+            : `E2E failed (${result.passedCount}/${result.total}).`
         );
       } catch (err) {
         this.busyAction = null;
@@ -1378,7 +1282,7 @@ export class StudioApp {
         this.pendingPin = undefined;
         this.draftComment = '';
         this.busyAction = null;
-        this.showToast('Feedback posted to GitHub Issue.');
+        this.showToast('Comment posted.');
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1387,12 +1291,6 @@ export class StudioApp {
 
     // Specialists
     document.getElementById('call-plan-expert-btn')?.addEventListener('click', () => {
-      this.specialistTarget = 'plan';
-      this.showSpecialistModal = true;
-      this.render();
-    });
-    document.getElementById('call-version-expert-btn')?.addEventListener('click', () => {
-      this.specialistTarget = 'version';
       this.showSpecialistModal = true;
       this.render();
     });
@@ -1409,7 +1307,7 @@ export class StudioApp {
       const assignee = (document.getElementById('specialist-assignee') as HTMLInputElement).value;
       const note = (document.getElementById('specialist-note') as HTMLTextAreaElement).value.trim();
       if (!note) {
-        this.showToast('Please describe what the specialist should review.');
+        this.showToast('Describe what the expert should review.');
         return;
       }
       this.busyAction = 'specialist';
@@ -1417,7 +1315,7 @@ export class StudioApp {
       try {
         await this.provider.requestSpecialistReview(
           feature.slug,
-          this.specialistTarget,
+          'plan',
           this.activeVersionNum,
           role,
           note,
@@ -1425,7 +1323,7 @@ export class StudioApp {
         );
         this.showSpecialistModal = false;
         this.busyAction = null;
-        this.showToast(`Requested ${role} review.`);
+        this.showToast(`Invited ${role}.`);
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1436,10 +1334,9 @@ export class StudioApp {
       btn.addEventListener('click', async () => {
         const feature = this.getActiveFeature();
         const role = btn.dataset.role as SpecialistRole | undefined;
-        const target = (btn.dataset.target as 'plan' | 'version') || 'plan';
         if (!feature || !role) return;
         try {
-          await this.provider.signOffReview(feature.slug, target, this.activeVersionNum, role);
+          await this.provider.signOffReview(feature.slug, 'plan', this.activeVersionNum, role);
           this.showToast(`${role} signed off.`);
         } catch (err) {
           this.handleAuthError(err);
@@ -1456,7 +1353,7 @@ export class StudioApp {
       try {
         await this.provider.approveVersion(feature.slug, this.activeVersionNum);
         this.busyAction = null;
-        this.showToast(`Approved v${this.activeVersionNum}! Shareable link is ready.`);
+        this.showToast(`Approved v${this.activeVersionNum}!`);
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1468,7 +1365,7 @@ export class StudioApp {
       if (!feature) return;
       const url = this.getShareUrl(feature.slug, this.activeVersionNum);
       await navigator.clipboard?.writeText(url).catch(() => {});
-      this.showToast('Shareable link copied!');
+      this.showToast('Link copied!');
     });
 
     document.getElementById('exit-share-btn')?.addEventListener('click', () => {
@@ -1575,7 +1472,7 @@ export class StudioApp {
         this.syncDraftsFromFeature();
         this.syncUrlParams();
         this.busyAction = null;
-        this.showToast(`Created "${title}" in GitHub Issues`);
+        this.showToast(`Created "${title}".`);
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);

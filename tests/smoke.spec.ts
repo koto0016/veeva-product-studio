@@ -18,30 +18,32 @@ test('Veeva Product Studio loads sample brief and prototype main interaction wor
   );
 });
 
-test('PM intake -> AI clarification -> Plan & Greenlight -> Prompt refine -> In-browser E2E test runner', async ({ page }) => {
+test('Auto-detects scope, clarifies conflict, greenlights plan, refines with prompt, and passes E2E', async ({ page }) => {
   await page.goto('/');
 
-  // 1. PM writes plain-text brief with conflict and triggers AI clarification
+  // 1. PM writes plain-text brief (no scope buttons needed) -> AI detects scope + conflict
   const rawInput = page.locator('#raw-brief-input');
   await expect(rawInput).toBeVisible();
-  await rawInput.fill('Customers want instant refunds, and finance wants manual review on large orders.');
+  await rawInput.fill(
+    'Build an entire app portal with roles where customers get instant refunds and finance does manual review.'
+  );
 
   await page.locator('#clarify-btn').click();
   await expect(page.getByText('Conflict check')).toBeVisible();
+  await expect(page.locator('.subcard').first()).toContainText('Full App');
 
   // 2. Answer clarification and lock requirements -> creates Plan
-  const firstAnswer = page.locator('.qa-answer-input').first();
-  await firstAnswer.fill('Instant up to $150; manual review above $150.');
+  await page.locator('.qa-answer-input').first().fill('Instant up to $150; manual review above $150.');
   await page.locator('#lock-spec-btn').click();
 
   await expect(page.locator('.spec-card')).toContainText('Locked ✓');
   await expect(page.locator('#plan-arch')).toBeVisible();
 
-  // 3. Call Specialist modal opens & closes with Escape, then Greenlight plan
+  // 3. Call Expert modal opens & closes with Escape, then Greenlight plan
   await page.locator('#call-plan-expert-btn').click();
-  await expect(page.getByRole('heading', { name: 'Call in a Specialist' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Call Expert' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('heading', { name: 'Call in a Specialist' })).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Call Expert' })).toBeHidden();
 
   await page.locator('#greenlight-btn').click();
   await expect(page.locator('#ai-prompt-input')).toBeVisible();

@@ -1,5 +1,5 @@
 :root {
-  --bg: #eef2f6;
+  --bg: #f1f5f9;
   --surface: #ffffff;
   --surface-alt: #f8fafc;
   --border: #e2e8f0;
@@ -12,7 +12,7 @@
   --amber-bg: #fffbeb;
   --amber-text: #b45309;
   --radius: 12px;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 10px 25px rgba(15, 23, 42, 0.08);
 }
 
@@ -42,7 +42,7 @@ html, body {
 }
 
 .topbar {
-  min-height: 54px;
+  min-height: 52px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 6px 16px;
@@ -56,64 +56,44 @@ html, body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 700;
   font-size: 15px;
   white-space: nowrap;
 }
 
 .brand-logo {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 7px;
   background: linear-gradient(135deg, #2563eb, #1e40af);
   color: #fff;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
 }
 
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 999px;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
+.status-dot-badge {
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
+  display: inline-block;
 }
 
-.status-live {
-  background: var(--success-bg);
-  color: var(--success);
-}
-
-.status-live .status-dot {
+.status-dot-badge.status-live {
   background: var(--success);
 }
 
-.status-fallback {
-  background: var(--amber-bg);
-  color: var(--amber-text);
-}
-
-.status-fallback .status-dot {
+.status-dot-badge.status-fallback {
   background: var(--amber-text);
 }
 
 .topbar-controls {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -130,7 +110,7 @@ select, input, textarea {
 
 select:focus, input:focus, textarea:focus {
   outline: none;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
   border-color: var(--primary);
 }
 
@@ -150,7 +130,7 @@ select:focus, input:focus, textarea:focus {
   gap: 6px;
   white-space: nowrap;
   text-decoration: none;
-  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s, transform 0.08s;
+  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
 }
 
 .btn:hover:not(:disabled) {
@@ -158,13 +138,15 @@ select:focus, input:focus, textarea:focus {
   border-color: #94a3b8;
 }
 
-.btn:active:not(:disabled) {
-  transform: translateY(0.5px);
-}
-
 .btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.btn-icon {
+  padding: 5px 9px;
+  font-size: 14px;
+  line-height: 1;
 }
 
 .btn-primary {
@@ -215,8 +197,8 @@ select:focus, input:focus, textarea:focus {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 400px 1fr;
-  grid-template-rows: 1fr 180px;
+  grid-template-columns: 380px 1fr;
+  grid-template-rows: 1fr 168px;
   gap: 10px;
   padding: 10px;
 }
@@ -233,7 +215,7 @@ select:focus, input:focus, textarea:focus {
 }
 
 .panel-header {
-  padding: 9px 14px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-alt);
   display: flex;
@@ -261,7 +243,7 @@ select:focus, input:focus, textarea:focus {
 
 .tab-group {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -287,40 +269,48 @@ select:focus, input:focus, textarea:focus {
   grid-row: 2;
 }
 
-.scope-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+.brief-input-wrap {
+  position: relative;
   margin-bottom: 10px;
 }
 
-.scope-pill {
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--surface-alt);
-  color: var(--muted);
-  cursor: pointer;
+.raw-brief-textarea {
+  width: 100%;
+  min-height: 98px;
+  resize: vertical;
+  padding-right: 40px;
+  line-height: 1.5;
 }
 
-.scope-pill-active {
-  background: #eff6ff;
+.voice-fab {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.voice-fab:hover {
   border-color: var(--primary);
-  color: var(--primary);
+  background: #eff6ff;
+}
+
+.voice-fab-active {
+  background: #fee2e2;
+  border-color: #ef4444;
+  color: #dc2626;
 }
 
 .field-group {
   margin-bottom: 10px;
-}
-
-.field-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 4px;
 }
 
 .field-group label {
@@ -331,10 +321,6 @@ select:focus, input:focus, textarea:focus {
   margin-bottom: 4px;
 }
 
-.field-label-row label {
-  margin-bottom: 0;
-}
-
 .field-group textarea {
   width: 100%;
   resize: vertical;
@@ -342,23 +328,12 @@ select:focus, input:focus, textarea:focus {
   line-height: 1.45;
 }
 
-.raw-brief-textarea {
-  min-height: 86px !important;
-}
-
-.brief-actions-row {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
 .subcard {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface-alt);
   padding: 10px 12px;
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .subcard-header {
@@ -399,23 +374,21 @@ select:focus, input:focus, textarea:focus {
   padding: 5px 8px;
 }
 
-.spec-card {
-  background: #f8fafc;
-}
-
 .spec-block {
   font-size: 12px;
   line-height: 1.45;
   margin-bottom: 6px;
 }
 
-.spec-block ul {
+.spec-list {
   margin: 4px 0 0 16px;
   padding: 0;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
-.spec-block li {
-  margin-bottom: 2px;
+.spec-list li {
+  margin-bottom: 3px;
 }
 
 .studio-scroll {
@@ -441,13 +414,13 @@ select:focus, input:focus, textarea:focus {
 }
 
 .plan-grid textarea {
-  min-height: 76px;
+  min-height: 82px;
 }
 
 .reviews-section {
-  margin-top: 14px;
+  margin-top: 12px;
   border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 10px;
 }
 
 .reviews-heading {
@@ -518,7 +491,7 @@ select:focus, input:focus, textarea:focus {
 }
 
 .e2e-bar {
-  padding: 8px 14px;
+  padding: 7px 14px;
   border-top: 1px solid var(--border);
   background: var(--surface-alt);
   display: flex;
@@ -532,7 +505,6 @@ select:focus, input:focus, textarea:focus {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .e2e-title {
@@ -545,7 +517,7 @@ select:focus, input:focus, textarea:focus {
   padding: 8px 14px;
   border-top: 1px solid var(--border);
   background: #ffffff;
-  max-height: 120px;
+  max-height: 112px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -572,7 +544,7 @@ select:focus, input:focus, textarea:focus {
 
 .empty-state {
   text-align: center;
-  max-width: 340px;
+  max-width: 320px;
   padding: 24px;
   background: var(--surface);
   border: 1px dashed #cbd5e1;
@@ -603,8 +575,8 @@ select:focus, input:focus, textarea:focus {
 .pin-marker {
   position: absolute;
   transform: translate(-50%, -50%);
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--primary);
   color: #fff;
@@ -619,7 +591,7 @@ select:focus, input:focus, textarea:focus {
   pointer-events: auto;
   cursor: pointer;
   padding: 0;
-  transition: transform 0.15s, background-color 0.15s;
+  transition: transform 0.15s;
 }
 
 .pin-marker:hover,
@@ -656,39 +628,21 @@ select:focus, input:focus, textarea:focus {
   display: flex;
   gap: 6px;
   align-items: center;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: 9px;
-  padding: 6px 8px;
 }
 
 .prompt-refine-bar input {
   flex: 1;
-  border-color: #93c5fd;
 }
 
 .creator-toolbar {
   display: flex;
   gap: 8px;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
-
-.creator-toolbar-left {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.creator-toolbar-left label {
-  font-size: 12px;
-  font-weight: 600;
 }
 
 .creator-editor textarea {
   flex: 1;
-  min-height: 140px;
+  min-height: 150px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -729,7 +683,7 @@ select:focus, input:focus, textarea:focus {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .comment-item {
@@ -762,8 +716,8 @@ select:focus, input:focus, textarea:focus {
 }
 
 .avatar-badge {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: #dbeafe;
   color: #1e40af;
@@ -831,7 +785,7 @@ select:focus, input:focus, textarea:focus {
 }
 
 .banner {
-  padding: 7px 16px;
+  padding: 6px 16px;
   font-size: 12px;
   display: flex;
   align-items: center;
@@ -866,7 +820,7 @@ select:focus, input:focus, textarea:focus {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.52);
+  background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
@@ -878,7 +832,7 @@ select:focus, input:focus, textarea:focus {
   background: var(--surface);
   border-radius: 14px;
   padding: 22px;
-  width: 460px;
+  width: 440px;
   max-width: 92vw;
   box-shadow: 0 24px 48px rgba(15, 23, 42, 0.22);
 }
@@ -948,7 +902,7 @@ select:focus, input:focus, textarea:focus {
   }
   .workspace-grid {
     grid-template-columns: 1fr;
-    grid-template-rows: auto 520px auto;
+    grid-template-rows: auto 500px auto;
   }
   .brief-panel, .preview-panel, .feedback-panel {
     grid-column: 1;
