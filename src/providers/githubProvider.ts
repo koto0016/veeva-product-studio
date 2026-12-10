@@ -9,6 +9,8 @@ import type {
   PrototypeVersion,
   PublishVersionInput,
   RepoConfig,
+  SpecialistReview,
+  SpecialistRole,
 } from '../types';
 import type { WorkspaceProvider } from './workspaceProvider';
 
@@ -116,9 +118,56 @@ function parseIssueBody(title: string, body: string | null): { slug: string; bri
 function parseComment(raw: GitHubComment): {
   comment: FeedbackComment;
   approved?: { version: number; by: string; at: string };
+  reviewRequest?: SpecialistReview;
+  reviewSignOff?: { version: number; role: SpecialistRole; by: string };
 } {
   const author = raw.user?.login ?? 'github-user';
   const body = raw.body.trim();
+
+  const reviewReqMatch = body.match(/^\[REVIEW-REQUEST\s+v(\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i);
+  if (reviewReqMatch) {
+    const version = Number(reviewReqMatch[1]);
+    const role = reviewReqMatch[2].trim() as SpecialistRole;
+    const noteText = reviewReqMatch[3].trim();
+    const assigneeMatch = noteText.match(/^@([a-z0-9-]+)\s+([\s\S]*)$/i);
+    return {
+      comment: {
+        id: String(raw.id),
+        author,
+        authorAvatar: raw.user?.avatar_url,
+        version,
+        body: `Requested ${role} review: ${noteText}`,
+        createdAt: raw.created_at,
+        isSystem: true,
+      },
+      reviewRequest: {
+        role,
+        version,
+        status: 'pending',
+        requestedBy: author,
+        assignee: assigneeMatch ? assigneeMatch[1] : undefined,
+        note: assigneeMatch ? assigneeMatch[2].trim() : noteText,
+      },
+    };
+  }
+
+  const signOffMatch = body.match(/^\[SIGNED-OFF\s+v(\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i);
+  if (signOffMatch) {
+    const version = Number(signOffMatch[1]);
+    const role = signOffMatch[2].trim() as SpecialistRole;
+    return {
+      comment: {
+        id: String(raw.id),
+        author,
+        authorAvatar: raw.user?.avatar_url,
+        version,
+        body: signOffMatch[3].trim() || `${role} signed off on v${version}.`,
+        createdAt: raw.created_at,
+        isSystem: true,
+      },
+      reviewSignOff: { version, role, by: author },
+    };
+  }
 
   const approvedMatch = body.match(/^\[APPROVED\s+v(\d+)\]\s*([\s\S]*)$/i);
   if (approvedMatch) {
@@ -328,6 +377,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
         );
 
         const comments: FeedbackComment[] = [];
+        const reviews: SpecialistReview[] = [];
         let approvedVersion: number | undefined;
         let approvedBy: string | undefined;
         let approvedAt: string | undefined;
@@ -335,6 +385,22 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
         for (const raw of rawComments) {
           const parsed = parseComment(raw);
           comments.push(parsed.comment);
+          if (parsed.reviewRequest) {
+            const idx = reviews.findIndex(
+              (r) => r.role === parsed.reviewRequest!.role && r.version === parsed.reviewRequest!.version
+            );
+            if (idx >= 0) reviews[idx] = parsed.reviewRequest;
+            else reviews.push(parsed.reviewRequest);
+          }
+          if (parsed.reviewSignOff) {
+            const target = reviews.find(
+              (r) => r.role === parsed.reviewSignOff!.role && r.version === parsed.reviewSignOff!.version
+            );
+            if (target) {
+              target.status = 'signed-off';
+              target.signedOffBy = parsed.reviewSignOff.by;
+            }
+          }
           if (parsed.approved) {
             approvedVersion = parsed.approved.version;
             approvedBy = parsed.approved.by;
@@ -355,6 +421,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
           brief,
           versions,
           comments,
+          reviews,
           approvedVersion,
           approvedBy,
           approvedAt,
@@ -412,6 +479,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       brief,
       versions: existing?.versions ?? [],
       comments: existing?.comments ?? [],
+      reviews: existing?.reviews ?? [],
     };
     this.featuresCache.push(feature);
     return feature;
@@ -548,6 +616,113 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
     const parsed = parseComment(created).comment;
     feature.comments.push(parsed);
     return parsed;
+  }
+
+  async requestSpecialistReview(
+    featureSlug: string,
+    version: number,
+    role: SpecialistRole,
+    note: string,
+    assignee?: string
+  ): Promise<SpecialistReview> {
+    const { owner, repo } = this.config;
+    const user = await this.getCurrentUser();
+    if (!user) throw new Error('AUTH_REQUIRED');
+
+    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
+    if (!feature?.issueNumber) {
+      throw new Error('Save the brief to a GitHub Issue first before requesting a review.');
+    }
+
+    const roleSlug = `review:${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    await this.request(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/labels`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ labels: [roleSlug] }),
+      },
+      true
+    ).catch(() => {});
+
+    const cleanAssignee = assignee?.replace(/^@/, '').trim();
+    const mention = cleanAssignee ? `@${cleanAssignee} ` : '';
+    const created = await this.request<GitHubComment>(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          body: `[REVIEW-REQUEST v${version} role:${role}] ${mention}${note.trim()}`,
+        }),
+      },
+      true
+    );
+
+    const parsed = parseComment(created);
+    feature.comments.push(parsed.comment);
+    const review: SpecialistReview = parsed.reviewRequest ?? {
+      role,
+      version,
+      status: 'pending',
+      requestedBy: user.login,
+      assignee: cleanAssignee || undefined,
+      note: note.trim(),
+    };
+    const idx = feature.reviews.findIndex((r) => r.role === role && r.version === version);
+    if (idx >= 0) feature.reviews[idx] = review;
+    else feature.reviews.push(review);
+    return review;
+  }
+
+  async signOffReview(
+    featureSlug: string,
+    version: number,
+    role: SpecialistRole
+  ): Promise<SpecialistReview> {
+    const { owner, repo } = this.config;
+    const user = await this.getCurrentUser();
+    if (!user) throw new Error('AUTH_REQUIRED');
+
+    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
+    if (!feature?.issueNumber) {
+      throw new Error('Save the brief to a GitHub Issue first.');
+    }
+
+    const roleSlug = `review:${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    await this.request(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/labels/${encodeURIComponent(roleSlug)}`,
+      { method: 'DELETE' },
+      true
+    ).catch(() => {});
+
+    const created = await this.request<GitHubComment>(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          body: `[SIGNED-OFF v${version} role:${role}] Signed off by @${user.login}.`,
+        }),
+      },
+      true
+    );
+
+    const parsed = parseComment(created);
+    feature.comments.push(parsed.comment);
+    let review = feature.reviews.find((r) => r.role === role && r.version === version);
+    if (!review) {
+      review = {
+        role,
+        version,
+        status: 'signed-off',
+        requestedBy: user.login,
+        note: '',
+        signedOffBy: user.login,
+      };
+      feature.reviews.push(review);
+    } else {
+      review.status = 'signed-off';
+      review.signedOffBy = user.login;
+    }
+    return review;
   }
 
   async approveVersion(featureSlug: string, version: number): Promise<Feature> {

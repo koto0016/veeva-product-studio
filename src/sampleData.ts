@@ -201,4 +201,5 @@ export const INITIAL_SAMPLE_FEATURE: Feature = {
       pin: { x: 52, y: 44 },
     },
   ],
+  reviews: [],
 };

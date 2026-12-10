@@ -1,4 +1,15 @@
 export type ArtifactKind = 'static-html' | 'graphic' | 'fullstack-preview';
+export type SpecialistRole = 'Designer' | 'Data PM' | 'System Architect' | 'Security';
+
+export interface SpecialistReview {
+  role: SpecialistRole;
+  version: number;
+  status: 'pending' | 'signed-off';
+  requestedBy: string;
+  assignee?: string;
+  note: string;
+  signedOffBy?: string;
+}
 
 export interface Brief {
   who: string;
@@ -43,6 +54,7 @@ export interface Feature {
   brief: Brief;
   versions: PrototypeVersion[];
   comments: FeedbackComment[];
+  reviews: SpecialistReview[];
   approvedVersion?: number;
   approvedBy?: string;
   approvedAt?: string;

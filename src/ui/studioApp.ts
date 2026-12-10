@@ -1,6 +1,6 @@
 import { SAMPLE_V2_TEMPLATE_HTML } from '../sampleData';
 import type { WorkspaceProvider } from '../providers/workspaceProvider';
-import type { ArtifactKind, AuthUser, Feature, PinPoint, PrototypeVersion } from '../types';
+import type { ArtifactKind, AuthUser, Feature, PinPoint, PrototypeVersion, SpecialistRole } from '../types';
 
 function escapeHtml(text: string): string {
   return text
@@ -23,6 +23,7 @@ export class StudioApp {
   private shareMode = false;
   private showAuthModal = false;
   private showNewFeatureModal = false;
+  private showSpecialistModal = false;
   private creatorKind: ArtifactKind = 'static-html';
   private creatorHtml = '';
   private creatorImageDataUrl = '';
@@ -155,7 +156,8 @@ export class StudioApp {
 
           ${
             !this.shareMode
-              ? `<button type="button" id="approve-btn" class="btn btn-success btn-sm">Approve &amp; Share</button>`
+              ? `<button type="button" id="call-specialist-btn" class="btn btn-sm">Call Specialist</button>
+                 <button type="button" id="approve-btn" class="btn btn-success btn-sm">Approve &amp; Share</button>`
               : `<button type="button" id="exit-share-btn" class="btn btn-sm">Open Workspace</button>`
           }
 
@@ -202,6 +204,31 @@ export class StudioApp {
               <textarea id="brief-capability">${escapeHtml(feature?.brief.capability ?? '')}</textarea>
             </div>
             <button type="button" id="save-brief-btn" class="btn btn-primary" style="width:100%">Save Brief to GitHub Issue</button>
+            ${
+              (feature?.reviews ?? []).filter((r) => r.version === this.activeVersionNum).length > 0
+                ? `<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;">
+                    <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:6px;">Specialist Reviews (${escapeHtml(version?.label ?? 'v1')})</div>
+                    <div style="display:flex;flex-direction:column;gap:6px;">
+                      ${(feature?.reviews ?? [])
+                        .filter((r) => r.version === this.activeVersionNum)
+                        .map(
+                          (r) => `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;background:var(--surface-alt);border:1px solid var(--border);border-radius:7px;padding:6px 8px;">
+                            <div>
+                              <strong>${escapeHtml(r.role)}</strong>${r.assignee ? ` (@${escapeHtml(r.assignee)})` : ''}
+                              <div style="color:var(--muted);font-size:11px;">${escapeHtml(r.note)}</div>
+                            </div>
+                            ${
+                              r.status === 'signed-off'
+                                ? `<span class="tag tag-green">Signed off ✓</span>`
+                                : `<button type="button" class="btn btn-sm signoff-btn" data-role="${escapeHtml(r.role)}">Sign off</button>`
+                            }
+                          </div>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
           </div>
         </section>
 
@@ -340,6 +367,38 @@ export class StudioApp {
                 <div style="display:flex;justify-content:flex-end;gap:8px;">
                   <button type="button" id="close-new-feature-btn" class="btn">Cancel</button>
                   <button type="button" id="create-feature-btn" class="btn btn-primary">Create</button>
+                </div>
+              </div>
+            </div>`
+          : ''
+      }
+
+      ${
+        this.showSpecialistModal
+          ? `<div class="modal-backdrop">
+              <div class="modal">
+                <h3>Call in a Specialist</h3>
+                <p>Flag a critical element on <strong>${escapeHtml(version?.label ?? 'v1')}</strong> for targeted human review.</p>
+                <div class="field-group">
+                  <label for="specialist-role">Specialist Role</label>
+                  <select id="specialist-role" style="width:100%;">
+                    <option value="Designer">Designer (UX &amp; visual polish)</option>
+                    <option value="Data PM">Data PM (metrics &amp; tracking)</option>
+                    <option value="System Architect">System Architect (APIs &amp; scaling)</option>
+                    <option value="Security">Security (auth &amp; compliance)</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="specialist-assignee">GitHub @handle (optional)</label>
+                  <input id="specialist-assignee" type="text" placeholder="@teammate" style="width:100%;" />
+                </div>
+                <div class="field-group">
+                  <label for="specialist-note">What should they review?</label>
+                  <textarea id="specialist-note" placeholder="e.g., Check refund idempotency and API contract"></textarea>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:8px;">
+                  <button type="button" id="close-specialist-btn" class="btn">Cancel</button>
+                  <button type="button" id="submit-specialist-btn" class="btn btn-primary">Request Review</button>
                 </div>
               </div>
             </div>`
@@ -553,6 +612,55 @@ export class StudioApp {
       } catch (err) {
         this.handleAuthError(err);
       }
+    });
+
+    document.getElementById('call-specialist-btn')?.addEventListener('click', () => {
+      this.showSpecialistModal = true;
+      this.render();
+    });
+
+    document.getElementById('close-specialist-btn')?.addEventListener('click', () => {
+      this.showSpecialistModal = false;
+      this.render();
+    });
+
+    document.getElementById('submit-specialist-btn')?.addEventListener('click', async () => {
+      const feature = this.getActiveFeature();
+      if (!feature) return;
+      const role = (document.getElementById('specialist-role') as HTMLSelectElement).value as SpecialistRole;
+      const assignee = (document.getElementById('specialist-assignee') as HTMLInputElement).value;
+      const note = (document.getElementById('specialist-note') as HTMLTextAreaElement).value.trim();
+      if (!note) {
+        this.showToast('Please describe what the specialist should review.');
+        return;
+      }
+      try {
+        await this.provider.requestSpecialistReview(
+          feature.slug,
+          this.activeVersionNum,
+          role,
+          note,
+          assignee
+        );
+        this.showSpecialistModal = false;
+        this.showToast(`Requested ${role} review on v${this.activeVersionNum}.`);
+      } catch (err) {
+        this.handleAuthError(err);
+      }
+    });
+
+    document.querySelectorAll('.signoff-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const feature = this.getActiveFeature();
+        const role = (btn as HTMLElement).dataset.role as SpecialistRole | undefined;
+        if (!feature || !role) return;
+        try {
+          await this.provider.signOffReview(feature.slug, this.activeVersionNum, role);
+          this.showToast(`${role} signed off on v${this.activeVersionNum}.`);
+        } catch (err) {
+          this.handleAuthError(err);
+        }
+      });
     });
 
     document.getElementById('copy-share-btn')?.addEventListener('click', async () => {

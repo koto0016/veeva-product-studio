@@ -1,4 +1,14 @@
-import type { AuthUser, Brief, Feature, FeedbackComment, PinPoint, PublishVersionInput, PrototypeVersion } from '../types';
+import type {
+  AuthUser,
+  Brief,
+  Feature,
+  FeedbackComment,
+  PinPoint,
+  PublishVersionInput,
+  PrototypeVersion,
+  SpecialistReview,
+  SpecialistRole,
+} from '../types';
 
 /**
  * Storage & collaboration abstraction.
@@ -15,5 +25,13 @@ export interface WorkspaceProvider {
   saveBrief(slug: string, title: string, brief: Brief): Promise<Feature>;
   publishVersion(input: PublishVersionInput): Promise<PrototypeVersion>;
   addComment(featureSlug: string, version: number, body: string, pin?: PinPoint): Promise<FeedbackComment>;
+  requestSpecialistReview(
+    featureSlug: string,
+    version: number,
+    role: SpecialistRole,
+    note: string,
+    assignee?: string
+  ): Promise<SpecialistReview>;
+  signOffReview(featureSlug: string, version: number, role: SpecialistRole): Promise<SpecialistReview>;
   approveVersion(featureSlug: string, version: number): Promise<Feature>;
 }
