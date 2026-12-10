@@ -175,9 +175,47 @@ export const INITIAL_SAMPLE_FEATURE: Feature = {
   slug: 'quick-refund',
   title: 'Quick Refund Flow',
   brief: {
-    who: 'Online shoppers who received an item they want to return.',
-    problem: 'Requesting a refund currently takes 5 steps and hides when money arrives.',
-    capability: 'Pick a return reason, compare instant store credit vs. card refund, and confirm in one screen.',
+    scope: 'feature',
+    rawInput:
+      'Shoppers hate that refunds take 5 clicks and hide when they get paid. Let them pick a return reason and get an instant refund—give a 5% bonus for store credit vs. card refund, and make damaged items fast-track.',
+    clarifications: [
+      {
+        id: 'q1',
+        reason: 'Conflict check',
+        question: 'Should "instant refund" apply to all orders or require review above a dollar threshold?',
+        answer: 'Instant up to $150; higher-value orders route to manual review.',
+      },
+      {
+        id: 'q2',
+        reason: 'Data & tracking',
+        question: 'Which analytics events should the Data PM see for return reasons and credit vs. card choice?',
+        answer: 'Track refund_reason_selected and refund_method_confirmed with order value.',
+      },
+    ],
+    spec: {
+      summary: 'Single-screen instant refund flow with transparent payout timing and 5% store credit incentive.',
+      customerAndGoal: 'Online shoppers returning an eligible order under $150 who want immediate payout clarity.',
+      capabilities: [
+        'Select return reason (including Damaged item fast-track)',
+        'Compare Instant Store Credit (+5% bonus) vs. Original Card (2-3 days)',
+        'Confirm refund in one click with immediate confirmation state',
+      ],
+      edgeCases: [
+        'Orders over $150 should flag manual review instead of instant payout',
+        'Damaged item waives any return shipping fee',
+      ],
+      successCriteria: [
+        'Reduce refund submission from 5 steps to 1 screen',
+        'Track reason + method conversion events accurately',
+      ],
+      lockedAt: '2026-12-10T22:28:00Z',
+    },
+  },
+  plan: {
+    architecture: 'Idempotent refund submission contract (POST /refunds with order_id + idempotency_key) behind static prototype adapter.',
+    dataModel: 'Events: refund_reason_selected, refund_method_confirmed { order_id, reason, method, payout_cents }.',
+    uiFlow: 'Single card: Order summary -> Reason dropdown -> Store Credit vs. Card toggle -> Live payout summary -> Confirmation banner.',
+    testStrategy: 'E2E checks: render order & controls, switch refund method, submit confirmation, verify status text.',
   },
   versions: [
     {
@@ -201,5 +239,15 @@ export const INITIAL_SAMPLE_FEATURE: Feature = {
       pin: { x: 52, y: 44 },
     },
   ],
-  reviews: [],
+  reviews: [
+    {
+      role: 'System Architect',
+      target: 'plan',
+      version: 1,
+      status: 'pending',
+      requestedBy: 'creator-demo',
+      note: 'Confirm idempotency key strategy & $150 manual-review threshold before scaling API.',
+    },
+  ],
+  e2eResults: {},
 };

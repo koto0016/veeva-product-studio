@@ -1,8 +1,47 @@
 export type ArtifactKind = 'static-html' | 'graphic' | 'fullstack-preview';
+export type BriefScope = 'improvement' | 'feature' | 'full-app';
 export type SpecialistRole = 'Designer' | 'Data PM' | 'System Architect' | 'Security';
+
+export interface ClarificationQA {
+  id: string;
+  question: string;
+  reason: string; // e.g., "Conflict check", "Missing edge case", "Success metric"
+  answer: string;
+}
+
+export interface DerivedSpec {
+  summary: string;
+  customerAndGoal: string;
+  capabilities: string[];
+  edgeCases: string[];
+  successCriteria: string[];
+  lockedAt?: string;
+}
+
+export interface ImplementationPlan {
+  architecture: string;
+  dataModel: string;
+  uiFlow: string;
+  testStrategy: string;
+  greenlitBy?: string;
+  greenlitAt?: string;
+}
+
+export interface BriefState {
+  scope: BriefScope;
+  rawInput: string;
+  clarifications: ClarificationQA[];
+  spec?: DerivedSpec;
+}
+
+export interface PinPoint {
+  x: number; // percentage 0-100
+  y: number; // percentage 0-100
+}
 
 export interface SpecialistReview {
   role: SpecialistRole;
+  target: 'plan' | 'version';
   version: number;
   status: 'pending' | 'signed-off';
   requestedBy: string;
@@ -11,15 +50,20 @@ export interface SpecialistReview {
   signedOffBy?: string;
 }
 
-export interface Brief {
-  who: string;
-  problem: string;
-  capability: string;
+export interface E2EStepResult {
+  name: string;
+  passed: boolean;
+  detail: string;
 }
 
-export interface PinPoint {
-  x: number; // percentage 0-100
-  y: number; // percentage 0-100
+export interface E2ERunResult {
+  version: number;
+  passed: boolean;
+  total: number;
+  passedCount: number;
+  ranAt: string;
+  ranBy: string;
+  steps: E2EStepResult[];
 }
 
 export interface PrototypeVersion {
@@ -51,10 +95,12 @@ export interface Feature {
   title: string;
   issueNumber?: number;
   issueUrl?: string;
-  brief: Brief;
+  brief: BriefState;
+  plan?: ImplementationPlan;
   versions: PrototypeVersion[];
   comments: FeedbackComment[];
   reviews: SpecialistReview[];
+  e2eResults: Record<number, E2ERunResult>;
   approvedVersion?: number;
   approvedBy?: string;
   approvedAt?: string;

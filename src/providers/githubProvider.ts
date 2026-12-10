@@ -2,9 +2,11 @@ import { INITIAL_SAMPLE_FEATURE } from '../sampleData';
 import type {
   ArtifactKind,
   AuthUser,
-  Brief,
+  BriefState,
+  E2ERunResult,
   Feature,
   FeedbackComment,
+  ImplementationPlan,
   PinPoint,
   PrototypeVersion,
   PublishVersionInput,
@@ -52,6 +54,12 @@ interface VersionManifest {
   previewUrl?: string;
 }
 
+interface StoredIssueState {
+  slug: string;
+  brief: BriefState;
+  plan?: ImplementationPlan;
+}
+
 function encodeBase64Utf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
   let binary = '';
@@ -72,32 +80,82 @@ function decodeBase64Utf8(b64: string): string {
 }
 
 function slugify(input: string): string {
-  return input
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'feature';
+  return (
+    input
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'feature'
+  );
 }
 
-function formatIssueBody(slug: string, brief: Brief): string {
-  return [
+function formatIssueBody(slug: string, brief: BriefState, plan?: ImplementationPlan): string {
+  const statePayload = encodeBase64Utf8(JSON.stringify({ slug, brief, plan }));
+  const lines: string[] = [
     `<!-- vps-slug:${slug} -->`,
-    `### Who is the customer?`,
-    brief.who.trim(),
+    `<!-- vps-state-b64:${statePayload} -->`,
+    `### PM Raw Brief (${brief.scope})`,
+    brief.rawInput.trim() || '_No brief written yet._',
     ``,
-    `### What problem do they have?`,
-    brief.problem.trim(),
-    ``,
-    `### What should they be able to do?`,
-    brief.capability.trim(),
-  ].join('\n');
+  ];
+
+  if (brief.clarifications.length > 0) {
+    lines.push(`### AI Clarification Q&A`);
+    for (const q of brief.clarifications) {
+      lines.push(`- **[${q.reason}] ${q.question}**`);
+      lines.push(`  - Answer: ${q.answer.trim() || '_Pending_'}`);
+    }
+    lines.push(``);
+  }
+
+  if (brief.spec) {
+    lines.push(`### Locked Requirements Spec`);
+    lines.push(`- **Summary:** ${brief.spec.summary}`);
+    lines.push(`- **Customer & Goal:** ${brief.spec.customerAndGoal}`);
+    lines.push(`- **Capabilities:** ${brief.spec.capabilities.join('; ')}`);
+    lines.push(`- **Edge Cases:** ${brief.spec.edgeCases.join('; ')}`);
+    lines.push(`- **Success Criteria:** ${brief.spec.successCriteria.join('; ')}`);
+    lines.push(``);
+  }
+
+  if (plan) {
+    lines.push(`### Creator Implementation Plan`);
+    lines.push(`- **Architecture:** ${plan.architecture}`);
+    lines.push(`- **Data & Events:** ${plan.dataModel}`);
+    lines.push(`- **UI Flow:** ${plan.uiFlow}`);
+    lines.push(`- **Test Strategy:** ${plan.testStrategy}`);
+    if (plan.greenlitBy) {
+      lines.push(`- **Greenlit by:** @${plan.greenlitBy}`);
+    }
+  }
+
+  return lines.join('\n');
 }
 
-function parseIssueBody(title: string, body: string | null): { slug: string; brief: Brief } {
+function parseIssueBody(
+  title: string,
+  body: string | null
+): { slug: string; brief: BriefState; plan?: ImplementationPlan } {
   const text = body ?? '';
+
+  const stateMatch = text.match(/<!--\s*vps-state-b64:([A-Za-z0-9+/=]+)\s*-->/);
+  if (stateMatch) {
+    try {
+      const parsed = JSON.parse(decodeBase64Utf8(stateMatch[1])) as StoredIssueState;
+      return {
+        slug: parsed.slug || slugify(title),
+        brief: parsed.brief,
+        plan: parsed.plan,
+      };
+    } catch {
+      // Fallback to legacy parser below
+    }
+  }
+
   const slugMatch = text.match(/<!--\s*vps-slug:([a-z0-9-]+)\s*-->/i);
   const slug = slugMatch ? slugMatch[1] : slugify(title);
 
+  // Legacy 3-section fallback (supports initial seeded Issue #1 cleanly)
   const extractSection = (heading: string): string => {
     const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`###\\s*${escaped}\\s*\\n([\\s\\S]*?)(?=\\n###|$)`, 'i');
@@ -105,12 +163,25 @@ function parseIssueBody(title: string, body: string | null): { slug: string; bri
     return match ? match[1].trim() : '';
   };
 
+  const who = extractSection('Who is the customer?');
+  const problem = extractSection('What problem do they have?');
+  const capability = extractSection('What should they be able to do?');
+
+  if (slug === INITIAL_SAMPLE_FEATURE.slug && (who || problem || capability)) {
+    return {
+      slug,
+      brief: structuredClone(INITIAL_SAMPLE_FEATURE.brief),
+      plan: structuredClone(INITIAL_SAMPLE_FEATURE.plan),
+    };
+  }
+
+  const combined = [who, problem, capability].filter(Boolean).join(' ');
   return {
     slug,
     brief: {
-      who: extractSection('Who is the customer?') || 'Not specified yet.',
-      problem: extractSection('What problem do they have?') || 'Not specified yet.',
-      capability: extractSection('What should they be able to do?') || 'Not specified yet.',
+      scope: 'feature',
+      rawInput: combined || text.replace(/<!--[\s\S]*?-->/g, '').trim(),
+      clarifications: [],
     },
   };
 }
@@ -119,14 +190,59 @@ function parseComment(raw: GitHubComment): {
   comment: FeedbackComment;
   approved?: { version: number; by: string; at: string };
   reviewRequest?: SpecialistReview;
-  reviewSignOff?: { version: number; role: SpecialistRole; by: string };
+  reviewSignOff?: { target: 'plan' | 'version'; version: number; role: SpecialistRole; by: string };
+  greenlight?: { by: string; at: string };
+  e2eResult?: E2ERunResult;
 } {
   const author = raw.user?.login ?? 'github-user';
   const body = raw.body.trim();
 
-  const reviewReqMatch = body.match(/^\[REVIEW-REQUEST\s+v(\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i);
+  const greenlightMatch = body.match(/^\[GREENLIGHT\]\s*([\s\S]*)$/i);
+  if (greenlightMatch) {
+    return {
+      comment: {
+        id: String(raw.id),
+        author,
+        authorAvatar: raw.user?.avatar_url,
+        version: 1,
+        body: greenlightMatch[1].trim() || `Creator greenlit implementation plan.`,
+        createdAt: raw.created_at,
+        isSystem: true,
+      },
+      greenlight: { by: author, at: raw.created_at },
+    };
+  }
+
+  const e2eMatch = body.match(/^\[E2E-RESULT\s+v(\d+)\s+b64:([A-Za-z0-9+/=]+)\]\s*([\s\S]*)$/i);
+  if (e2eMatch) {
+    const version = Number(e2eMatch[1]);
+    let parsedResult: E2ERunResult | undefined;
+    try {
+      parsedResult = JSON.parse(decodeBase64Utf8(e2eMatch[2])) as E2ERunResult;
+    } catch {
+      parsedResult = undefined;
+    }
+    return {
+      comment: {
+        id: String(raw.id),
+        author,
+        authorAvatar: raw.user?.avatar_url,
+        version,
+        body: e2eMatch[3].trim() || `E2E checks ran on v${version}.`,
+        createdAt: raw.created_at,
+        isSystem: true,
+      },
+      e2eResult: parsedResult,
+    };
+  }
+
+  const reviewReqMatch = body.match(
+    /^\[REVIEW-REQUEST\s+(plan|v\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i
+  );
   if (reviewReqMatch) {
-    const version = Number(reviewReqMatch[1]);
+    const scopeToken = reviewReqMatch[1].toLowerCase();
+    const target: 'plan' | 'version' = scopeToken === 'plan' ? 'plan' : 'version';
+    const version = target === 'plan' ? 1 : Number(scopeToken.slice(1));
     const role = reviewReqMatch[2].trim() as SpecialistRole;
     const noteText = reviewReqMatch[3].trim();
     const assigneeMatch = noteText.match(/^@([a-z0-9-]+)\s+([\s\S]*)$/i);
@@ -136,12 +252,13 @@ function parseComment(raw: GitHubComment): {
         author,
         authorAvatar: raw.user?.avatar_url,
         version,
-        body: `Requested ${role} review: ${noteText}`,
+        body: `Requested ${role} review (${target}): ${noteText}`,
         createdAt: raw.created_at,
         isSystem: true,
       },
       reviewRequest: {
         role,
+        target,
         version,
         status: 'pending',
         requestedBy: author,
@@ -151,9 +268,13 @@ function parseComment(raw: GitHubComment): {
     };
   }
 
-  const signOffMatch = body.match(/^\[SIGNED-OFF\s+v(\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i);
+  const signOffMatch = body.match(
+    /^\[SIGNED-OFF\s+(plan|v\d+)\s+role:([^\]]+)\]\s*([\s\S]*)$/i
+  );
   if (signOffMatch) {
-    const version = Number(signOffMatch[1]);
+    const scopeToken = signOffMatch[1].toLowerCase();
+    const target: 'plan' | 'version' = scopeToken === 'plan' ? 'plan' : 'version';
+    const version = target === 'plan' ? 1 : Number(scopeToken.slice(1));
     const role = signOffMatch[2].trim() as SpecialistRole;
     return {
       comment: {
@@ -161,11 +282,11 @@ function parseComment(raw: GitHubComment): {
         author,
         authorAvatar: raw.user?.avatar_url,
         version,
-        body: signOffMatch[3].trim() || `${role} signed off on v${version}.`,
+        body: signOffMatch[3].trim() || `${role} signed off (${target}).`,
         createdAt: raw.created_at,
         isSystem: true,
       },
-      reviewSignOff: { version, role, by: author },
+      reviewSignOff: { target, version, role, by: author },
     };
   }
 
@@ -358,7 +479,12 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
           );
           if (imgRes.content) {
             const ext = entry.split('.').pop()?.toLowerCase() ?? 'png';
-            const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png';
+            const mime =
+              ext === 'svg'
+                ? 'image/svg+xml'
+                : ext === 'jpg' || ext === 'jpeg'
+                  ? 'image/jpeg'
+                  : 'image/png';
             version.imageDataUrl = `data:${mime};base64,${imgRes.content.replace(/\s+/g, '')}`;
           }
         }
@@ -385,13 +511,14 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
       const features: Feature[] = [];
       for (const issue of issues) {
-        const { slug, brief } = parseIssueBody(issue.title, issue.body);
+        const { slug, brief, plan } = parseIssueBody(issue.title, issue.body);
         const rawComments = await this.request<GitHubComment[]>(
           `/repos/${owner}/${repo}/issues/${issue.number}/comments?per_page=100`
         );
 
         const comments: FeedbackComment[] = [];
         const reviews: SpecialistReview[] = [];
+        const e2eResults: Record<number, E2ERunResult> = {};
         let approvedVersion: number | undefined;
         let approvedBy: string | undefined;
         let approvedAt: string | undefined;
@@ -399,16 +526,30 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
         for (const raw of rawComments) {
           const parsed = parseComment(raw);
           comments.push(parsed.comment);
+
+          if (parsed.greenlight && plan) {
+            plan.greenlitBy = parsed.greenlight.by;
+            plan.greenlitAt = parsed.greenlight.at;
+          }
+          if (parsed.e2eResult) {
+            e2eResults[parsed.e2eResult.version] = parsed.e2eResult;
+          }
           if (parsed.reviewRequest) {
             const idx = reviews.findIndex(
-              (r) => r.role === parsed.reviewRequest!.role && r.version === parsed.reviewRequest!.version
+              (r) =>
+                r.role === parsed.reviewRequest!.role &&
+                r.target === parsed.reviewRequest!.target &&
+                r.version === parsed.reviewRequest!.version
             );
             if (idx >= 0) reviews[idx] = parsed.reviewRequest;
             else reviews.push(parsed.reviewRequest);
           }
           if (parsed.reviewSignOff) {
             const target = reviews.find(
-              (r) => r.role === parsed.reviewSignOff!.role && r.version === parsed.reviewSignOff!.version
+              (r) =>
+                r.role === parsed.reviewSignOff!.role &&
+                r.target === parsed.reviewSignOff!.target &&
+                r.version === parsed.reviewSignOff!.version
             );
             if (target) {
               target.status = 'signed-off';
@@ -433,9 +574,11 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
           issueNumber: issue.number,
           issueUrl: issue.html_url,
           brief,
+          plan,
           versions,
           comments,
           reviews,
+          e2eResults,
           approvedVersion,
           approvedBy,
           approvedAt,
@@ -446,7 +589,6 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       this.featuresCache = features;
       return features;
     } catch {
-      // Offline or rate-limited fallback so the sample loop always works
       this.syncStatus = 'fallback';
       if (this.featuresCache.length === 0) {
         this.featuresCache = [structuredClone(INITIAL_SAMPLE_FEATURE)];
@@ -455,10 +597,15 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
     }
   }
 
-  async saveBrief(slug: string, title: string, brief: Brief): Promise<Feature> {
+  async saveBriefAndPlan(
+    slug: string,
+    title: string,
+    brief: BriefState,
+    plan?: ImplementationPlan
+  ): Promise<Feature> {
     const { owner, repo } = this.config;
     const existing = this.featuresCache.find((f) => f.slug === slug);
-    const body = formatIssueBody(slug, brief);
+    const body = formatIssueBody(slug, brief, plan ?? existing?.plan);
 
     if (existing?.issueNumber) {
       const updated = await this.request<GitHubIssue>(
@@ -471,6 +618,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       );
       existing.title = updated.title;
       existing.brief = brief;
+      if (plan) existing.plan = plan;
       return existing;
     }
 
@@ -493,11 +641,47 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       issueNumber: created.number,
       issueUrl: created.html_url,
       brief,
+      plan: plan ?? existing?.plan,
       versions: existing?.versions ?? [],
       comments: existing?.comments ?? [],
       reviews: existing?.reviews ?? [],
+      e2eResults: existing?.e2eResults ?? {},
     };
-    this.featuresCache.push(feature);
+
+    const idx = this.featuresCache.findIndex((f) => f.slug === slug);
+    if (idx >= 0) this.featuresCache[idx] = feature;
+    else this.featuresCache.push(feature);
+
+    return feature;
+  }
+
+  async greenlightPlan(featureSlug: string): Promise<Feature> {
+    const { owner, repo } = this.config;
+    const user = await this.getCurrentUser();
+    if (!user) throw new Error('AUTH_REQUIRED');
+
+    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
+    if (!feature?.issueNumber || !feature.plan) {
+      throw new Error('Save the Requirements & Plan to GitHub first.');
+    }
+
+    const now = new Date().toISOString();
+    feature.plan.greenlitBy = user.login;
+    feature.plan.greenlitAt = now;
+
+    await this.saveBriefAndPlan(feature.slug, feature.title, feature.brief, feature.plan);
+
+    const created = await this.request<GitHubComment>(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          body: `[GREENLIGHT] Creator @${user.login} greenlit the implementation plan.`,
+        }),
+      },
+      true
+    );
+    feature.comments.push(parseComment(created).comment);
     return feature;
   }
 
@@ -549,7 +733,11 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       );
     } else if (input.kind === 'graphic' && input.imageDataUrl) {
       const match = input.imageDataUrl.match(/^data:image\/([a-z0-9+.-]+);base64,(.+)$/i);
-      const ext = match?.[1]?.includes('svg') ? 'svg' : match?.[1]?.includes('jpeg') ? 'jpg' : 'png';
+      const ext = match?.[1]?.includes('svg')
+        ? 'svg'
+        : match?.[1]?.includes('jpeg')
+          ? 'jpg'
+          : 'png';
       entryFile = `graphic.${ext}`;
       const rawB64 = match ? match[2] : '';
       await this.putFile(
@@ -636,6 +824,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
   async requestSpecialistReview(
     featureSlug: string,
+    target: 'plan' | 'version',
     version: number,
     role: SpecialistRole,
     note: string,
@@ -647,7 +836,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
     const feature = this.featuresCache.find((f) => f.slug === featureSlug);
     if (!feature?.issueNumber) {
-      throw new Error('Save the brief to a GitHub Issue first before requesting a review.');
+      throw new Error('Save the brief to a GitHub Issue first before calling a specialist.');
     }
 
     const roleSlug = `review:${role.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
@@ -662,12 +851,14 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
     const cleanAssignee = assignee?.replace(/^@/, '').trim();
     const mention = cleanAssignee ? `@${cleanAssignee} ` : '';
+    const scopeTag = target === 'plan' ? 'plan' : `v${version}`;
+
     const created = await this.request<GitHubComment>(
       `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
       {
         method: 'POST',
         body: JSON.stringify({
-          body: `[REVIEW-REQUEST v${version} role:${role}] ${mention}${note.trim()}`,
+          body: `[REVIEW-REQUEST ${scopeTag} role:${role}] ${mention}${note.trim()}`,
         }),
       },
       true
@@ -677,13 +868,16 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
     feature.comments.push(parsed.comment);
     const review: SpecialistReview = parsed.reviewRequest ?? {
       role,
+      target,
       version,
       status: 'pending',
       requestedBy: user.login,
       assignee: cleanAssignee || undefined,
       note: note.trim(),
     };
-    const idx = feature.reviews.findIndex((r) => r.role === role && r.version === version);
+    const idx = feature.reviews.findIndex(
+      (r) => r.role === role && r.target === target && r.version === version
+    );
     if (idx >= 0) feature.reviews[idx] = review;
     else feature.reviews.push(review);
     return review;
@@ -691,6 +885,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
   async signOffReview(
     featureSlug: string,
+    target: 'plan' | 'version',
     version: number,
     role: SpecialistRole
   ): Promise<SpecialistReview> {
@@ -710,12 +905,13 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       true
     ).catch(() => {});
 
+    const scopeTag = target === 'plan' ? 'plan' : `v${version}`;
     const created = await this.request<GitHubComment>(
       `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
       {
         method: 'POST',
         body: JSON.stringify({
-          body: `[SIGNED-OFF v${version} role:${role}] Signed off by @${user.login}.`,
+          body: `[SIGNED-OFF ${scopeTag} role:${role}] Signed off by @${user.login}.`,
         }),
       },
       true
@@ -723,10 +919,13 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
     const parsed = parseComment(created);
     feature.comments.push(parsed.comment);
-    let review = feature.reviews.find((r) => r.role === role && r.version === version);
+    let review = feature.reviews.find(
+      (r) => r.role === role && r.target === target && r.version === version
+    );
     if (!review) {
       review = {
         role,
+        target,
         version,
         status: 'signed-off',
         requestedBy: user.login,
@@ -739,6 +938,34 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       review.signedOffBy = user.login;
     }
     return review;
+  }
+
+  async recordE2EResult(featureSlug: string, result: E2ERunResult): Promise<E2ERunResult> {
+    const { owner, repo } = this.config;
+    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
+    if (!feature) return result;
+
+    feature.e2eResults[result.version] = result;
+
+    const user = await this.getCurrentUser();
+    if (!user || !feature.issueNumber) {
+      return result;
+    }
+
+    const encoded = encodeBase64Utf8(JSON.stringify(result));
+    const statusLabel = result.passed ? 'PASSED' : 'FAILED';
+    const created = await this.request<GitHubComment>(
+      `/repos/${owner}/${repo}/issues/${feature.issueNumber}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          body: `[E2E-RESULT v${result.version} b64:${encoded}] E2E ${statusLabel} (${result.passedCount}/${result.total} checks) on v${result.version}.`,
+        }),
+      },
+      true
+    );
+    feature.comments.push(parseComment(created).comment);
+    return result;
   }
 
   async approveVersion(featureSlug: string, version: number): Promise<Feature> {
