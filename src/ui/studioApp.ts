@@ -1,4 +1,5 @@
 import { SAMPLE_V2_TEMPLATE_HTML } from '../sampleData';
+import { getStudioServerUrl, saveStudioServerUrl } from '../providers/studioProvider';
 import type { WorkspaceProvider } from '../providers/workspaceProvider';
 import {
   generateClarifications,
@@ -238,7 +239,11 @@ export class StudioApp {
       }
       const status = this.provider.getSyncStatus();
       this.busyAction = null;
-      this.showToast(status === 'live' ? 'Synced with GitHub.' : 'Using offline sample.');
+      this.showToast(
+        status === 'rust-server'
+          ? 'Synced with Studio Rust server.'
+          : 'Synced local store & GitHub code.'
+      );
     } finally {
       this.busyAction = null;
       this.render();
@@ -353,8 +358,10 @@ export class StudioApp {
         <div class="brand">
           <span class="brand-logo" aria-hidden="true">V</span>
           <span>Veeva Product Studio</span>
-          <span class="status-dot-badge ${syncStatus === 'live' ? 'status-live' : 'status-fallback'}" title="${
-            syncStatus === 'live' ? 'Synced with GitHub' : 'Offline sample mode'
+          <span class="status-dot-badge ${syncStatus === 'rust-server' ? 'status-live' : 'status-fallback'}" title="${
+            syncStatus === 'rust-server'
+              ? 'Connected to Veeva Product Studio Rust server'
+              : 'Using built-in local Studio Store (configure server URL in ⚙)'
           }"></span>
           ${this.shareMode ? '<span class="tag tag-green">Shared</span>' : ''}
         </div>
@@ -393,15 +400,13 @@ export class StudioApp {
             }
           </select>
 
-          <button type="button" id="sync-btn" class="btn btn-icon" title="Sync with GitHub" ${
+          <button type="button" id="sync-btn" class="btn btn-icon" title="Sync Studio & Code" ${
             this.busyAction === 'sync' ? 'disabled' : ''
           }>${this.busyAction === 'sync' ? '…' : '↻'}</button>
 
           ${
             !this.shareMode
-              ? `<button type="button" id="ai-settings-btn" class="btn btn-icon" title="AI Settings (${
-                  aiCfg.provider === 'builtin' ? 'Demo' : escapeHtml(aiCfg.provider)
-                })">⚙</button>
+              ? `<button type="button" id="ai-settings-btn" class="btn btn-icon" title="Studio Server & AI Settings">⚙</button>
                  <button type="button" id="approve-btn" class="btn btn-success btn-sm" ${
                    !hasVersion || this.busyAction === 'approve' ? 'disabled' : ''
                  }>${this.busyAction === 'approve' ? 'Approving...' : 'Approve &amp; Share'}</button>`
@@ -453,11 +458,7 @@ export class StudioApp {
                     }>${this.busyAction === 'save-brief' ? 'Saving...' : 'Save'}</button>`
                   : ''
               }
-              ${
-                feature?.issueNumber
-                  ? `<a href="${escapeHtml(feature.issueUrl ?? '#')}" target="_blank" rel="noreferrer" class="tag tag-blue">#${feature.issueNumber} ↗</a>`
-                  : ''
-              }
+              <span class="tag">${syncStatus === 'rust-server' ? 'Studio DB' : 'Local Store'}</span>
             </div>
           </div>
 
@@ -822,7 +823,7 @@ export class StudioApp {
           ? `<div class="modal-backdrop" data-modal-backdrop="auth">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
                 <h3 id="auth-modal-title">Sign in with GitHub</h3>
-                <p>Paste a fine-grained token with <strong>Contents</strong> and <strong>Issues</strong> (Read &amp; Write) on <code>veeva-product-studio</code>. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create token ↗</a></p>
+                <p>GitHub holds <strong>only code</strong>. Paste a fine-grained token with <strong>Contents (Read &amp; Write)</strong> on <code>veeva-product-studio</code> to commit prototype code. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Create token ↗</a></p>
                 <input id="github-token-input" type="password" placeholder="github_pat_..." style="width:100%;margin-bottom:8px;" />
                 ${this.authModalError ? `<div class="form-error">${escapeHtml(this.authModalError)}</div>` : ''}
                 <div class="modal-actions">
@@ -840,10 +841,14 @@ export class StudioApp {
         this.showAiModal
           ? `<div class="modal-backdrop" data-modal-backdrop="ai">
               <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
-                <h3 id="ai-modal-title">AI Settings</h3>
-                <p>Built-in Demo Mode works offline. Optionally connect your Gemini or OpenAI key.</p>
+                <h3 id="ai-modal-title">Studio &amp; AI Settings</h3>
+                <p>Connect your Rust Studio server for multi-computer sync, and optionally configure an LLM key.</p>
                 <div class="field-group">
-                  <label for="ai-provider-select">Provider</label>
+                  <label for="studio-server-url-input">Studio Server URL (Rust Backend, optional)</label>
+                  <input id="studio-server-url-input" type="url" value="${escapeHtml(getStudioServerUrl())}" placeholder="http://localhost:8080" style="width:100%;" />
+                </div>
+                <div class="field-group">
+                  <label for="ai-provider-select">AI Provider</label>
                   <select id="ai-provider-select" style="width:100%;">
                     <option value="builtin" ${aiCfg.provider === 'builtin' ? 'selected' : ''}>Built-in Demo Mode</option>
                     <option value="gemini" ${aiCfg.provider === 'gemini' ? 'selected' : ''}>Google Gemini API</option>
@@ -851,7 +856,7 @@ export class StudioApp {
                   </select>
                 </div>
                 <div class="field-group">
-                  <label for="ai-key-input">API Key (optional)</label>
+                  <label for="ai-key-input">AI API Key (optional)</label>
                   <input id="ai-key-input" type="password" value="${escapeHtml(aiCfg.apiKey)}" placeholder="AIza... or sk-..." style="width:100%;" />
                 </div>
                 <div class="field-group">
@@ -860,7 +865,7 @@ export class StudioApp {
                 </div>
                 <div class="modal-actions">
                   <button type="button" id="close-ai-btn" class="btn">Cancel</button>
-                  <button type="button" id="save-ai-btn" class="btn btn-primary">Save</button>
+                  <button type="button" id="save-ai-btn" class="btn btn-primary">Save &amp; Sync</button>
                 </div>
               </div>
             </div>`
@@ -1016,21 +1021,15 @@ export class StudioApp {
         feature.plan = structuredClone(plan);
         this.studioTab = 'plan';
 
-        if (this.user) {
-          await this.provider.saveBriefAndPlan(
-            feature.slug,
-            feature.title,
-            this.draftBrief,
-            this.draftPlan
-          );
-          this.briefDirty = false;
-          this.busyAction = null;
-          this.showToast('Spec locked & Plan saved to GitHub.');
-        } else {
-          this.briefDirty = true;
-          this.busyAction = null;
-          this.showToast('Spec locked & Plan drafted.');
-        }
+        await this.provider.saveBriefAndPlan(
+          feature.slug,
+          feature.title,
+          this.draftBrief,
+          this.draftPlan
+        );
+        this.briefDirty = false;
+        this.busyAction = null;
+        this.showToast('Spec locked & Plan saved.');
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1051,7 +1050,7 @@ export class StudioApp {
         );
         this.briefDirty = false;
         this.busyAction = null;
-        this.showToast('Saved to GitHub.');
+        this.showToast('Brief saved.');
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1098,21 +1097,17 @@ export class StudioApp {
       this.busyAction = 'greenlight';
       this.render();
       try {
-        if (this.user) {
-          feature.plan = structuredClone(this.draftPlan);
-          await this.provider.greenlightPlan(feature.slug);
-          this.draftPlan = structuredClone(feature.plan ?? this.draftPlan);
-          this.studioTab = 'build';
-          this.busyAction = null;
-          this.showToast('Plan greenlit!');
-        } else {
-          this.draftPlan.greenlitBy = 'local-creator';
-          this.draftPlan.greenlitAt = new Date().toISOString();
-          feature.plan = structuredClone(this.draftPlan);
-          this.studioTab = 'build';
-          this.busyAction = null;
-          this.showToast('Plan greenlit!');
-        }
+        await this.provider.saveBriefAndPlan(
+          feature.slug,
+          feature.title,
+          this.draftBrief,
+          this.draftPlan
+        );
+        const updated = await this.provider.greenlightPlan(feature.slug);
+        this.draftPlan = structuredClone(updated.plan ?? this.draftPlan);
+        this.studioTab = 'build';
+        this.busyAction = null;
+        this.showToast('Plan greenlit!');
       } catch (err) {
         this.busyAction = null;
         this.handleAuthError(err);
@@ -1431,13 +1426,15 @@ export class StudioApp {
       this.render();
     });
     document.getElementById('save-ai-btn')?.addEventListener('click', () => {
+      const serverUrl = (document.getElementById('studio-server-url-input') as HTMLInputElement).value;
       const provider = (document.getElementById('ai-provider-select') as HTMLSelectElement)
         .value as AiConfig['provider'];
       const apiKey = (document.getElementById('ai-key-input') as HTMLInputElement).value;
       const model = (document.getElementById('ai-model-input') as HTMLInputElement).value;
+      saveStudioServerUrl(serverUrl);
       saveAiConfig({ provider, apiKey, model });
       this.showAiModal = false;
-      this.showToast(`AI settings saved (${provider}).`);
+      void this.refreshFromProvider();
     });
 
     // New feature modal

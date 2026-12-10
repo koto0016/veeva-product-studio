@@ -12,12 +12,12 @@ import type {
   SpecialistRole,
 } from '../types';
 
-export type SyncStatus = 'live' | 'fallback';
+export type SyncStatus = 'rust-server' | 'local-studio';
 
 /**
- * Storage & collaboration abstraction.
- * Today implemented by GitHubWorkspaceProvider (GitHub Repo + Issues).
- * Later swappable for a Rust/Postgres/S3 backend without changing the UI.
+ * Production-process storage & collaboration abstraction.
+ * Implemented by StudioWorkspaceProvider (Rust + SQLite backend or local Studio store),
+ * with GitHub used strictly for prototype/app code.
  */
 export interface WorkspaceProvider {
   readonly name: string;

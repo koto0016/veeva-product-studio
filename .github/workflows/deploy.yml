@@ -15,6 +15,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+        working-directory: server
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -34,7 +42,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build
+    needs: [test-rust, build]
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4

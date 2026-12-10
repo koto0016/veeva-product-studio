@@ -93,8 +93,6 @@ export interface FeedbackComment {
 export interface Feature {
   slug: string;
   title: string;
-  issueNumber?: number;
-  issueUrl?: string;
   brief: BriefState;
   plan?: ImplementationPlan;
   versions: PrototypeVersion[];
