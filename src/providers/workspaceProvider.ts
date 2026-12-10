@@ -15,8 +15,11 @@ import type {
  * Today implemented by GitHubWorkspaceProvider (GitHub Repo + Issues).
  * Later swappable for a Rust/Postgres/S3 backend without changing the UI.
  */
+export type SyncStatus = 'live' | 'fallback';
+
 export interface WorkspaceProvider {
   readonly name: string;
+  getSyncStatus(): SyncStatus;
   getCurrentUser(): Promise<AuthUser | null>;
   signInWithToken(token: string): Promise<AuthUser>;
   signOut(): void;

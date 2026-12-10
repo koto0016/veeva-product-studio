@@ -12,7 +12,7 @@ import type {
   SpecialistReview,
   SpecialistRole,
 } from '../types';
-import type { WorkspaceProvider } from './workspaceProvider';
+import type { SyncStatus, WorkspaceProvider } from './workspaceProvider';
 
 const TOKEN_STORAGE_KEY = 'vps_github_token';
 const API_BASE = 'https://api.github.com';
@@ -232,9 +232,14 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
   private config: RepoConfig;
   private cachedUser: AuthUser | null = null;
   private featuresCache: Feature[] = [];
+  private syncStatus: SyncStatus = 'live';
 
   constructor(config: RepoConfig) {
     this.config = config;
+  }
+
+  getSyncStatus(): SyncStatus {
+    return this.syncStatus;
   }
 
   private getToken(): string | null {
@@ -260,6 +265,12 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
 
     const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
     if (!res.ok) {
+      if (res.status === 401) {
+        throw new Error('GitHub authentication failed (401). Please check your token.');
+      }
+      if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') {
+        throw new Error('GitHub API rate limit reached. Sign in with GitHub for higher limits.');
+      }
       const errText = await res.text().catch(() => res.statusText);
       throw new Error(`GitHub API ${res.status}: ${errText}`);
     }
@@ -278,6 +289,8 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       this.cachedUser = { login: data.login, avatarUrl: data.avatar_url, name: data.name };
       return this.cachedUser;
     } catch {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      this.cachedUser = null;
       return null;
     }
   }
@@ -365,6 +378,7 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
       );
 
       if (issues.length === 0) {
+        this.syncStatus = 'live';
         this.featuresCache = [structuredClone(INITIAL_SAMPLE_FEATURE)];
         return this.featuresCache;
       }
@@ -428,10 +442,12 @@ export class GitHubWorkspaceProvider implements WorkspaceProvider {
         });
       }
 
+      this.syncStatus = 'live';
       this.featuresCache = features;
       return features;
     } catch {
       // Offline or rate-limited fallback so the sample loop always works
+      this.syncStatus = 'fallback';
       if (this.featuresCache.length === 0) {
         this.featuresCache = [structuredClone(INITIAL_SAMPLE_FEATURE)];
       }
