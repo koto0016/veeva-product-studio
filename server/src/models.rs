@@ -1,61 +1,6 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum ArtifactKind {
-    StaticHtml,
-    Graphic,
-    FullstackPreview,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum BriefScope {
-    Improvement,
-    Feature,
-    FullApp,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClarificationQA {
-    pub id: String,
-    pub question: String,
-    pub reason: String,
-    pub answer: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DerivedSpec {
-    pub summary: String,
-    pub customer_and_goal: String,
-    pub capabilities: Vec<String>,
-    pub edge_cases: Vec<String>,
-    pub success_criteria: Vec<String>,
-    pub locked_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImplementationPlan {
-    pub architecture: String,
-    pub data_model: String,
-    pub ui_flow: String,
-    pub test_strategy: String,
-    pub greenlit_by: Option<String>,
-    pub greenlit_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BriefState {
-    pub scope: BriefScope,
-    pub raw_input: String,
-    pub clarifications: Vec<ClarificationQA>,
-    pub spec: Option<DerivedSpec>,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,8 +17,10 @@ pub struct SpecialistReview {
     pub version: i64,
     pub status: String,
     pub requested_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_off_by: Option<String>,
 }
 
@@ -102,13 +49,16 @@ pub struct E2ERunResult {
 pub struct PrototypeVersion {
     pub version: i64,
     pub label: String,
-    pub kind: ArtifactKind,
+    pub kind: String,
     pub title: String,
     pub summary: String,
     pub created_at: String,
     pub author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub html_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image_data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_url: Option<String>,
 }
 
@@ -117,36 +67,40 @@ pub struct PrototypeVersion {
 pub struct FeedbackComment {
     pub id: String,
     pub author: String,
-    pub author_avatar: Option<String>,
     pub version: i64,
     pub body: String,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pin: Option<PinPoint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_system: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A feature = one process document (ceremony, stage, idea, onePager, specs, tests)
+/// flattened alongside relational collaboration records.
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feature {
     pub slug: String,
     pub title: String,
-    pub brief: BriefState,
-    pub plan: Option<ImplementationPlan>,
+    #[serde(flatten)]
+    pub process: Map<String, Value>,
     pub versions: Vec<PrototypeVersion>,
     pub comments: Vec<FeedbackComment>,
     pub reviews: Vec<SpecialistReview>,
     pub e2e_results: HashMap<i64, E2ERunResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub approved_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveBriefPayload {
+pub struct SaveProcessPayload {
     pub title: String,
-    pub brief: BriefState,
-    pub plan: Option<ImplementationPlan>,
+    pub process: Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,38 +109,32 @@ pub struct AddCommentPayload {
     pub version: i64,
     pub body: String,
     pub pin: Option<PinPoint>,
-    pub author: Option<String>,
+    #[serde(default)]
+    pub is_system: bool,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct RequestReviewPayload {
     pub target: String,
     pub version: i64,
     pub role: String,
     pub note: String,
     pub assignee: Option<String>,
-    pub requested_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SignOffPayload {
     pub target: String,
     pub version: i64,
     pub role: String,
-    pub signed_off_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ApprovePayload {
     pub version: i64,
-    pub approved_by: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ActorPayload {
-    pub actor: Option<String>,
+pub struct SnapshotPayload {
+    pub url: String,
 }

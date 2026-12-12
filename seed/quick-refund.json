@@ -1,0 +1,136 @@
+{
+  "slug": "quick-refund",
+  "title": "Quick Refund Flow",
+  "ceremony": "feature",
+  "stage": "build",
+  "idea": {
+    "rawInput": "Shoppers hate that refunds take 5 clicks and hide when they get paid. Let them pick a return reason and get an instant refund. Give a 5% bonus for store credit vs. card refund, and fast-track damaged items.",
+    "references": [],
+    "challenges": [
+      {
+        "id": "c1",
+        "reason": "Key boundary",
+        "question": "Should instant refunds apply to every order, or only up to a value limit?",
+        "answer": "Instant up to $150; above that goes to manual review."
+      },
+      {
+        "id": "c2",
+        "reason": "Success metric",
+        "question": "How will we know this worked?",
+        "answer": "Refund requests completed in one screen; store-credit share goes up."
+      }
+    ]
+  },
+  "onePager": {
+    "headline": "One-screen instant refunds",
+    "whatItIs": "Shoppers pick a return reason and confirm an instant refund in one screen, choosing store credit (+5% bonus) or card refund.",
+    "forWhom": "Online shoppers returning an eligible order under $150.",
+    "keyBoundary": "Instant only up to $150; higher values route to manual review.",
+    "outOfScope": "Exchanges, partial refunds, and return shipping labels.",
+    "successMetric": "Refund flow completed in 1 screen; store-credit share increases.",
+    "lockedAt": "2026-12-10T22:28:00Z",
+    "lockedBy": "pm-demo"
+  },
+  "specs": {
+    "tracks": [
+      {
+        "id": "ux",
+        "title": "Design / UI / UX",
+        "expertRole": "Designer",
+        "items": [
+          "Single card: order summary, reason dropdown, refund method toggle, confirm button",
+          "Show payout amount and timing for each method",
+          "Confirmation state replaces guesswork about when money arrives"
+        ]
+      },
+      {
+        "id": "infra",
+        "title": "Technical infrastructure",
+        "expertRole": "System Architect",
+        "items": [
+          "POST /refunds with order_id + idempotency_key",
+          "Orders over $150 return status manual_review"
+        ]
+      },
+      {
+        "id": "coding",
+        "title": "Coding design",
+        "items": [
+          "Stateless refund card component with method + reason state",
+          "Payout calculation in one pure function (bonus = 5%)"
+        ]
+      },
+      {
+        "id": "data",
+        "title": "Data requirements",
+        "expertRole": "Data PM",
+        "items": [
+          "Events: refund_reason_selected, refund_method_confirmed { order_id, reason, method, payout_cents }",
+          "Order value and eligibility flag needed from order service"
+        ]
+      }
+    ],
+    "decisions": [
+      {
+        "id": "d1",
+        "track": "infra",
+        "title": "Instant refund limit",
+        "question": "Where is the cut-off between instant refund and manual review?",
+        "options": ["$150 limit (recommended)", "No limit", "$50 limit"],
+        "recommended": 0,
+        "critical": true,
+        "status": "resolved",
+        "resolution": "$150 limit (recommended)",
+        "resolvedBy": "pm-demo"
+      },
+      {
+        "id": "d2",
+        "track": "data",
+        "title": "Damaged-item proof",
+        "question": "Order data has no damage photos. Is a self-declared \"Damaged item\" reason OK for the fast-track, or do we need photo upload?",
+        "options": ["Self-declared reason (recommended)", "Require photo upload", "Drop damaged fast-track for now"],
+        "recommended": 0,
+        "critical": true,
+        "status": "needs-pm"
+      }
+    ],
+    "keyUi": {
+      "status": "approved",
+      "approvedBy": "pm-demo",
+      "note": "Layout approved; keep the payout amount visible."
+    },
+    "greenlitBy": "creator-demo",
+    "greenlitAt": "2026-12-10T22:29:30Z"
+  },
+  "tests": [
+    {
+      "id": "t1",
+      "name": "Refund screen loads",
+      "steps": [
+        { "action": "expectVisible", "selector": "h2" },
+        { "action": "expectVisible", "selector": "#submit-refund" }
+      ]
+    },
+    {
+      "id": "t2",
+      "name": "Card refund for late delivery",
+      "steps": [
+        { "action": "select", "selector": "#reason", "value": "late" },
+        { "action": "click", "selector": ".method-btn[data-method^='Original']" },
+        { "action": "click", "selector": "#submit-refund" },
+        { "action": "expectText", "selector": "#refund-result", "value": "Original Card" }
+      ]
+    }
+  ],
+  "comments": [
+    {
+      "id": "seed-1",
+      "author": "pm-demo",
+      "version": 1,
+      "body": "Great start! Can we add a \"Damaged item\" reason and show the exact refund total above the button?",
+      "createdAt": "2026-12-10T22:32:00Z",
+      "pin": { "x": 52, "y": 44 }
+    }
+  ],
+  "reviews": []
+}

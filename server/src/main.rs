@@ -1,6 +1,7 @@
 mod db;
 mod models;
 mod routes;
+mod snapshot;
 
 use axum::http::{header, HeaderName, Method};
 use std::path::Path;
@@ -21,7 +22,9 @@ async fn main() {
             HeaderName::from_static("x-studio-user"),
         ]);
 
-    let mut app = routes::api_router(db).layer(cors);
+    let mut app = routes::api_router(db)
+        .layer(axum::extract::DefaultBodyLimit::max(20 * 1024 * 1024))
+        .layer(cors);
 
     // If built frontend assets exist in ../dist, serve them directly from the Rust server too
     if Path::new("../dist").exists() {

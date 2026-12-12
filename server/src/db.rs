@@ -1,12 +1,22 @@
 use crate::models::{
-    ArtifactKind, BriefScope, BriefState, ClarificationQA, DerivedSpec, E2ERunResult, Feature,
-    FeedbackComment, ImplementationPlan, PinPoint, PrototypeVersion, SpecialistReview,
+    E2ERunResult, Feature, FeedbackComment, PinPoint, PrototypeVersion, SpecialistReview,
 };
-use rusqlite::{params, Connection, Result};
+use rusqlite::{params, Connection, OptionalExtension, Result};
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-const SAMPLE_V1_HTML: &str = include_str!("../../prototypes/quick-refund/v1/index.html");
+const SCHEMA_VERSION: i64 = 2;
+const SEED_JSON: &str = include_str!("../../seed/quick-refund.json");
+const SEED_V1_HTML: &str = include_str!("../../prototypes/quick-refund/v1/index.html");
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
 
 #[derive(Clone)]
 pub struct Db {
@@ -15,62 +25,55 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
-        };
-        db.init_schema()?;
-        db.seed_if_empty()?;
-        Ok(db)
+        Self::init(Connection::open(path)?)
     }
 
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
-        let db = Self {
-            conn: Arc::new(Mutex::new(conn)),
-        };
-        db.init_schema()?;
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        let db = Self { conn: Arc::new(Mutex::new(conn)) };
+        db.migrate()?;
         db.seed_if_empty()?;
         Ok(db)
     }
 
-    fn init_schema(&self) -> Result<()> {
+    fn migrate(&self) -> Result<()> {
         let conn = self.conn.lock().expect("db lock");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < SCHEMA_VERSION {
+            // Pre-v2 dev databases used a different feature shape; rebuild them.
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS e2e_results; DROP TABLE IF EXISTS reviews;
+                 DROP TABLE IF EXISTS comments; DROP TABLE IF EXISTS versions;
+                 DROP TABLE IF EXISTS features;",
+            )?;
+        }
         conn.execute_batch(
             "
             PRAGMA foreign_keys = ON;
             CREATE TABLE IF NOT EXISTS features (
                 slug TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
-                brief_json TEXT NOT NULL,
-                plan_json TEXT,
+                process_json TEXT NOT NULL,
                 approved_version INTEGER,
                 approved_by TEXT,
                 approved_at TEXT,
                 created_at TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS versions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 feature_slug TEXT NOT NULL REFERENCES features(slug) ON DELETE CASCADE,
                 version INTEGER NOT NULL,
-                label TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                title TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                author TEXT NOT NULL,
-                html_content TEXT,
-                image_data_url TEXT,
-                preview_url TEXT,
-                UNIQUE(feature_slug, version)
+                json TEXT NOT NULL,
+                PRIMARY KEY(feature_slug, version)
             );
             CREATE TABLE IF NOT EXISTS comments (
                 id TEXT PRIMARY KEY,
                 feature_slug TEXT NOT NULL REFERENCES features(slug) ON DELETE CASCADE,
                 version INTEGER NOT NULL,
                 author TEXT NOT NULL,
-                author_avatar TEXT,
                 body TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 pin_x REAL,
@@ -82,326 +85,180 @@ impl Db {
                 target TEXT NOT NULL,
                 version INTEGER NOT NULL,
                 role TEXT NOT NULL,
-                status TEXT NOT NULL,
-                requested_by TEXT NOT NULL,
-                assignee TEXT,
-                note TEXT NOT NULL,
-                signed_off_by TEXT,
+                json TEXT NOT NULL,
                 PRIMARY KEY(feature_slug, target, version, role)
             );
             CREATE TABLE IF NOT EXISTS e2e_results (
                 feature_slug TEXT NOT NULL REFERENCES features(slug) ON DELETE CASCADE,
                 version INTEGER NOT NULL,
-                result_json TEXT NOT NULL,
+                json TEXT NOT NULL,
                 PRIMARY KEY(feature_slug, version)
             );
             ",
-        )
+        )?;
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        Ok(())
     }
 
     fn seed_if_empty(&self) -> Result<()> {
-        let conn = self.conn.lock().expect("db lock");
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM features", [], |r| r.get(0))?;
+        let count: i64 = {
+            let conn = self.conn.lock().expect("db lock");
+            conn.query_row("SELECT COUNT(*) FROM features", [], |r| r.get(0))?
+        };
         if count > 0 {
             return Ok(());
         }
 
-        let brief = BriefState {
-            scope: BriefScope::Feature,
-            raw_input: "Shoppers hate that refunds take 5 clicks and hide when they get paid. Let them pick a return reason and get an instant refund—give a 5% bonus for store credit vs. card refund, and make damaged items fast-track.".into(),
-            clarifications: vec![
-                ClarificationQA {
-                    id: "q1".into(),
-                    reason: "Conflict check".into(),
-                    question: "Should \"instant refund\" apply to all orders or require review above a dollar threshold?".into(),
-                    answer: "Instant up to $150; higher-value orders route to manual review.".into(),
-                },
-                ClarificationQA {
-                    id: "q2".into(),
-                    reason: "Data & tracking".into(),
-                    question: "Which analytics events should the Data PM see for return reasons and credit vs. card choice?".into(),
-                    answer: "Track refund_reason_selected and refund_method_confirmed with order value.".into(),
-                },
-            ],
-            spec: Some(DerivedSpec {
-                summary: "Single-screen instant refund flow with transparent payout timing and 5% store credit incentive.".into(),
-                customer_and_goal: "Online shoppers returning an eligible order under $150 who want immediate payout clarity.".into(),
-                capabilities: vec![
-                    "Select return reason (including Damaged item fast-track)".into(),
-                    "Compare Instant Store Credit (+5% bonus) vs. Original Card (2-3 days)".into(),
-                    "Confirm refund in one click with immediate confirmation state".into(),
+        let mut seed: Map<String, Value> = serde_json::from_str(SEED_JSON).expect("valid seed json");
+        let slug = seed.remove("slug").and_then(|v| v.as_str().map(String::from)).unwrap();
+        let title = seed.remove("title").and_then(|v| v.as_str().map(String::from)).unwrap();
+        let comments: Vec<FeedbackComment> =
+            serde_json::from_value(seed.remove("comments").unwrap_or(Value::Array(vec![]))).unwrap();
+        let reviews: Vec<SpecialistReview> =
+            serde_json::from_value(seed.remove("reviews").unwrap_or(Value::Array(vec![]))).unwrap();
+
+        self.save_process(&slug, &title, &seed)?;
+        self.insert_version(
+            &slug,
+            &PrototypeVersion {
+                version: 1,
+                label: "v1".into(),
+                kind: "static-html".into(),
+                title: "Quick Refund Flow v1".into(),
+                summary: "Initial interactive refund selector with store credit bonus.".into(),
+                created_at: "2026-12-10T22:30:00Z".into(),
+                author: "creator-demo".into(),
+                html_content: Some(SEED_V1_HTML.to_string()),
+                image_data_url: None,
+                preview_url: None,
+            },
+        )?;
+        let conn = self.conn.lock().expect("db lock");
+        for c in comments {
+            conn.execute(
+                "INSERT INTO comments (id, feature_slug, version, author, body, created_at, pin_x, pin_y, is_system)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    c.id, slug, c.version, c.author, c.body, c.created_at,
+                    c.pin.as_ref().map(|p| p.x), c.pin.as_ref().map(|p| p.y),
+                    c.is_system.unwrap_or(false) as i64
                 ],
-                edge_cases: vec![
-                    "Orders over $150 should flag manual review instead of instant payout".into(),
-                    "Damaged item waives any return shipping fee".into(),
-                ],
-                success_criteria: vec![
-                    "Reduce refund submission from 5 steps to 1 screen".into(),
-                    "Track reason + method conversion events accurately".into(),
-                ],
-                locked_at: Some("2026-12-10T22:28:00Z".into()),
-            }),
-        };
-
-        let plan = ImplementationPlan {
-            architecture: "Idempotent refund submission contract (POST /refunds with order_id + idempotency_key) behind static prototype adapter.".into(),
-            data_model: "Events: refund_reason_selected, refund_method_confirmed { order_id, reason, method, payout_cents }.".into(),
-            ui_flow: "Single card: Order summary -> Reason dropdown -> Store Credit vs. Card toggle -> Live payout summary -> Confirmation banner.".into(),
-            test_strategy: "E2E checks: render order & controls, switch refund method, submit confirmation, verify status text.".into(),
-            greenlit_by: None,
-            greenlit_at: None,
-        };
-
-        conn.execute(
-            "INSERT INTO features (slug, title, brief_json, plan_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                "quick-refund",
-                "Quick Refund Flow",
-                serde_json::to_string(&brief).unwrap(),
-                serde_json::to_string(&plan).unwrap(),
-                "2026-12-10T22:25:00Z"
-            ],
-        )?;
-
-        conn.execute(
-            "INSERT INTO versions (feature_slug, version, label, kind, title, summary, created_at, author, html_content)
-             VALUES (?1, 1, 'v1', 'static-html', 'Quick Refund Flow v1', 'Initial interactive refund selector with store credit bonus.', '2026-12-10T22:30:00Z', 'creator-demo', ?2)",
-            params!["quick-refund", SAMPLE_V1_HTML],
-        )?;
-
-        conn.execute(
-            "INSERT INTO comments (id, feature_slug, version, author, body, created_at, pin_x, pin_y, is_system)
-             VALUES ('seed-1', 'quick-refund', 1, 'pm-demo', 'Great start! Can we add a \"Damaged item\" reason and show the exact refund total above the button?', '2026-12-10T22:32:00Z', 52.0, 44.0, 0)",
-            [],
-        )?;
-
-        conn.execute(
-            "INSERT INTO reviews (feature_slug, target, version, role, status, requested_by, note)
-             VALUES ('quick-refund', 'plan', 1, 'System Architect', 'pending', 'creator-demo', 'Confirm idempotency key strategy & $150 manual-review threshold before scaling API.')",
-            [],
-        )?;
-
+            )?;
+        }
+        for r in reviews {
+            conn.execute(
+                "INSERT INTO reviews (feature_slug, target, version, role, json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![slug, r.target, r.version, r.role, serde_json::to_string(&r).unwrap()],
+            )?;
+        }
         Ok(())
     }
+
+    // ---------------- Queries ----------------
 
     pub fn list_features(&self) -> Result<Vec<Feature>> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT slug, title, brief_json, plan_json, approved_version, approved_by, approved_at
-             FROM features ORDER BY rowid ASC",
+            "SELECT slug, title, process_json, approved_version, approved_by, approved_at
+             FROM features ORDER BY created_at ASC, rowid ASC",
         )?;
-
-        let rows = stmt.query_map([], |row| {
-            let slug: String = row.get(0)?;
-            let title: String = row.get(1)?;
-            let brief_json: String = row.get(2)?;
-            let plan_json: Option<String> = row.get(3)?;
-            let approved_version: Option<i64> = row.get(4)?;
-            let approved_by: Option<String> = row.get(5)?;
-            let approved_at: Option<String> = row.get(6)?;
-
-            let brief: BriefState = serde_json::from_str(&brief_json).unwrap();
-            let plan: Option<ImplementationPlan> =
-                plan_json.and_then(|s| serde_json::from_str(&s).ok());
-
-            Ok(Feature {
-                slug,
-                title,
-                brief,
-                plan,
-                versions: Vec::new(),
-                comments: Vec::new(),
-                reviews: Vec::new(),
-                e2e_results: HashMap::new(),
-                approved_version,
-                approved_by,
-                approved_at,
-            })
-        })?;
-
-        let mut features: Vec<Feature> = rows.collect::<Result<Vec<_>>>()?;
+        let mut features = stmt
+            .query_map([], |row| {
+                let process_json: String = row.get(2)?;
+                Ok(Feature {
+                    slug: row.get(0)?,
+                    title: row.get(1)?,
+                    process: serde_json::from_str(&process_json).unwrap_or_default(),
+                    versions: vec![],
+                    comments: vec![],
+                    reviews: vec![],
+                    e2e_results: HashMap::new(),
+                    approved_version: row.get(3)?,
+                    approved_by: row.get(4)?,
+                    approved_at: row.get(5)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
 
         for f in &mut features {
-            let mut v_stmt = conn.prepare(
-                "SELECT version, label, kind, title, summary, created_at, author, html_content, image_data_url, preview_url
-                 FROM versions WHERE feature_slug = ?1 ORDER BY version ASC",
-            )?;
-            f.versions = v_stmt
-                .query_map(params![f.slug], |row| {
-                    let kind_str: String = row.get(2)?;
-                    let kind = match kind_str.as_str() {
-                        "graphic" => ArtifactKind::Graphic,
-                        "fullstack-preview" => ArtifactKind::FullstackPreview,
-                        _ => ArtifactKind::StaticHtml,
-                    };
-                    Ok(PrototypeVersion {
-                        version: row.get(0)?,
-                        label: row.get(1)?,
-                        kind,
-                        title: row.get(3)?,
-                        summary: row.get(4)?,
-                        created_at: row.get(5)?,
-                        author: row.get(6)?,
-                        html_content: row.get(7)?,
-                        image_data_url: row.get(8)?,
-                        preview_url: row.get(9)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>>>()?;
+            f.versions = conn
+                .prepare("SELECT json FROM versions WHERE feature_slug = ?1 ORDER BY version")?
+                .query_map(params![f.slug], |r| r.get::<_, String>(0))?
+                .filter_map(|j| j.ok().and_then(|s| serde_json::from_str(&s).ok()))
+                .collect();
 
-            let mut c_stmt = conn.prepare(
-                "SELECT id, author, author_avatar, version, body, created_at, pin_x, pin_y, is_system
-                 FROM comments WHERE feature_slug = ?1 ORDER BY rowid ASC",
-            )?;
-            f.comments = c_stmt
+            f.comments = conn
+                .prepare(
+                    "SELECT id, author, version, body, created_at, pin_x, pin_y, is_system
+                     FROM comments WHERE feature_slug = ?1 ORDER BY created_at, rowid",
+                )?
                 .query_map(params![f.slug], |row| {
-                    let pin_x: Option<f64> = row.get(6)?;
-                    let pin_y: Option<f64> = row.get(7)?;
-                    let pin = match (pin_x, pin_y) {
+                    let pin = match (row.get::<_, Option<f64>>(5)?, row.get::<_, Option<f64>>(6)?) {
                         (Some(x), Some(y)) => Some(PinPoint { x, y }),
                         _ => None,
                     };
-                    let sys_int: i64 = row.get(8)?;
+                    let sys: i64 = row.get(7)?;
                     Ok(FeedbackComment {
                         id: row.get(0)?,
                         author: row.get(1)?,
-                        author_avatar: row.get(2)?,
-                        version: row.get(3)?,
-                        body: row.get(4)?,
-                        created_at: row.get(5)?,
-                        pin,
-                        is_system: if sys_int != 0 { Some(true) } else { None },
-                    })
-                })?
-                .collect::<Result<Vec<_>>>()?;
-
-            let mut r_stmt = conn.prepare(
-                "SELECT role, target, version, status, requested_by, assignee, note, signed_off_by
-                 FROM reviews WHERE feature_slug = ?1 ORDER BY rowid ASC",
-            )?;
-            f.reviews = r_stmt
-                .query_map(params![f.slug], |row| {
-                    Ok(SpecialistReview {
-                        role: row.get(0)?,
-                        target: row.get(1)?,
                         version: row.get(2)?,
-                        status: row.get(3)?,
-                        requested_by: row.get(4)?,
-                        assignee: row.get(5)?,
-                        note: row.get(6)?,
-                        signed_off_by: row.get(7)?,
+                        body: row.get(3)?,
+                        created_at: row.get(4)?,
+                        pin,
+                        is_system: (sys != 0).then_some(true),
                     })
                 })?
                 .collect::<Result<Vec<_>>>()?;
 
-            let mut e_stmt = conn.prepare(
-                "SELECT version, result_json FROM e2e_results WHERE feature_slug = ?1",
-            )?;
-            let e_rows = e_stmt.query_map(params![f.slug], |row| {
-                let version: i64 = row.get(0)?;
-                let json: String = row.get(1)?;
-                let res: E2ERunResult = serde_json::from_str(&json).unwrap();
-                Ok((version, res))
-            })?;
-            for pair in e_rows {
-                let (v, res) = pair?;
-                f.e2e_results.insert(v, res);
+            f.reviews = conn
+                .prepare("SELECT json FROM reviews WHERE feature_slug = ?1 ORDER BY rowid")?
+                .query_map(params![f.slug], |r| r.get::<_, String>(0))?
+                .filter_map(|j| j.ok().and_then(|s| serde_json::from_str(&s).ok()))
+                .collect();
+
+            let rows: Vec<String> = conn
+                .prepare("SELECT json FROM e2e_results WHERE feature_slug = ?1")?
+                .query_map(params![f.slug], |r| r.get::<_, String>(0))?
+                .filter_map(|j| j.ok())
+                .collect();
+            for json in rows {
+                if let Ok(res) = serde_json::from_str::<E2ERunResult>(&json) {
+                    f.e2e_results.insert(res.version, res);
+                }
             }
         }
-
         Ok(features)
     }
 
-    pub fn get_feature(&self, slug: &str) -> Result<Option<Feature>> {
-        let all = self.list_features()?;
-        Ok(all.into_iter().find(|f| f.slug == slug))
+    pub fn feature_exists(&self, slug: &str) -> Result<bool> {
+        let conn = self.conn.lock().expect("db lock");
+        Ok(conn
+            .query_row("SELECT 1 FROM features WHERE slug = ?1", params![slug], |_| Ok(()))
+            .optional()?
+            .is_some())
     }
 
-    pub fn save_brief_and_plan(
-        &self,
-        slug: &str,
-        title: &str,
-        brief: &BriefState,
-        plan: Option<&ImplementationPlan>,
-    ) -> Result<Feature> {
-        {
-            let conn = self.conn.lock().expect("db lock");
-            let existing: Option<Option<String>> = conn
-                .query_row(
-                    "SELECT plan_json FROM features WHERE slug = ?1",
-                    params![slug],
-                    |r| r.get(0),
-                )
-                .ok();
+    // ---------------- Mutations ----------------
 
-            let existing_exists = existing.is_some();
-            let brief_json = serde_json::to_string(brief).unwrap();
-            let plan_json = match plan {
-                Some(p) => Some(serde_json::to_string(p).unwrap()),
-                None => existing.flatten(),
-            };
-
-            if existing_exists {
-                conn.execute(
-                    "UPDATE features SET title = ?1, brief_json = ?2, plan_json = ?3 WHERE slug = ?4",
-                    params![title, brief_json, plan_json, slug],
-                )?;
-            } else {
-                let now = chrono::Utc::now().to_rfc3339();
-                conn.execute(
-                    "INSERT INTO features (slug, title, brief_json, plan_json, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![slug, title, brief_json, plan_json, now],
-                )?;
-            }
-        }
-        Ok(self.get_feature(slug)?.unwrap())
+    pub fn save_process(&self, slug: &str, title: &str, process: &Map<String, Value>) -> Result<()> {
+        let conn = self.conn.lock().expect("db lock");
+        let json = serde_json::to_string(process).unwrap();
+        conn.execute(
+            "INSERT INTO features (slug, title, process_json, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(slug) DO UPDATE SET title = excluded.title, process_json = excluded.process_json",
+            params![slug, title, json, now()],
+        )?;
+        Ok(())
     }
 
-    pub fn greenlight_plan(&self, slug: &str, actor: &str) -> Result<Option<Feature>> {
-        let now = chrono::Utc::now().to_rfc3339();
-        {
-            let conn = self.conn.lock().expect("db lock");
-            let plan_json: Option<String> = conn
-                .query_row(
-                    "SELECT plan_json FROM features WHERE slug = ?1",
-                    params![slug],
-                    |r| r.get(0),
-                )
-                .ok()
-                .flatten();
-
-            let mut plan = plan_json
-                .and_then(|s| serde_json::from_str::<ImplementationPlan>(&s).ok())
-                .unwrap_or(ImplementationPlan {
-                    architecture: String::new(),
-                    data_model: String::new(),
-                    ui_flow: String::new(),
-                    test_strategy: String::new(),
-                    greenlit_by: None,
-                    greenlit_at: None,
-                });
-
-            plan.greenlit_by = Some(actor.to_string());
-            plan.greenlit_at = Some(now.clone());
-
-            conn.execute(
-                "UPDATE features SET plan_json = ?1 WHERE slug = ?2",
-                params![serde_json::to_string(&plan).unwrap(), slug],
-            )?;
-
-            conn.execute(
-                "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-                 VALUES (?1, ?2, 1, ?3, ?4, ?5, 1)",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    slug,
-                    actor,
-                    format!("Greenlit implementation plan by @{actor}."),
-                    now
-                ],
-            )?;
-        }
-        self.get_feature(slug)
+    fn insert_version(&self, slug: &str, v: &PrototypeVersion) -> Result<()> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO versions (feature_slug, version, json) VALUES (?1, ?2, ?3)
+             ON CONFLICT(feature_slug, version) DO UPDATE SET json = excluded.json",
+            params![slug, v.version, serde_json::to_string(v).unwrap()],
+        )?;
+        Ok(())
     }
 
     pub fn add_comment(
@@ -413,229 +270,116 @@ impl Db {
         pin: Option<&PinPoint>,
         is_system: bool,
     ) -> Result<FeedbackComment> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let now = chrono::Utc::now().to_rfc3339();
+        let c = FeedbackComment {
+            id: new_id(),
+            author: author.into(),
+            version,
+            body: body.trim().into(),
+            created_at: now(),
+            pin: pin.cloned(),
+            is_system: is_system.then_some(true),
+        };
         let conn = self.conn.lock().expect("db lock");
         conn.execute(
             "INSERT INTO comments (id, feature_slug, version, author, body, created_at, pin_x, pin_y, is_system)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                id,
-                slug,
-                version,
-                author,
-                body,
-                now,
-                pin.map(|p| p.x),
-                pin.map(|p| p.y),
-                if is_system { 1 } else { 0 }
+                c.id, slug, c.version, c.author, c.body, c.created_at,
+                pin.map(|p| p.x), pin.map(|p| p.y), is_system as i64
             ],
         )?;
-
-        Ok(FeedbackComment {
-            id,
-            author: author.to_string(),
-            author_avatar: None,
-            version,
-            body: body.to_string(),
-            created_at: now,
-            pin: pin.cloned(),
-            is_system: if is_system { Some(true) } else { None },
-        })
+        Ok(c)
     }
 
-    pub fn request_review(
-        &self,
-        slug: &str,
-        target: &str,
-        version: i64,
-        role: &str,
-        note: &str,
-        assignee: Option<&str>,
-        requested_by: &str,
-    ) -> Result<SpecialistReview> {
-        let now = chrono::Utc::now().to_rfc3339();
+    pub fn save_version(&self, slug: &str, v: &PrototypeVersion) -> Result<()> {
+        self.insert_version(slug, v)?;
+        self.add_comment(slug, v.version, &v.author, &format!("Published {}: {}", v.label, v.summary), None, true)?;
+        Ok(())
+    }
+
+    pub fn request_review(&self, slug: &str, review: &SpecialistReview) -> Result<()> {
         {
             let conn = self.conn.lock().expect("db lock");
             conn.execute(
-                "INSERT INTO reviews (feature_slug, target, version, role, status, requested_by, assignee, note, signed_off_by)
-                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, NULL)
-                 ON CONFLICT(feature_slug, target, version, role)
-                 DO UPDATE SET status = 'pending', requested_by = excluded.requested_by, assignee = excluded.assignee, note = excluded.note, signed_off_by = NULL",
-                params![slug, target, version, role, requested_by, assignee, note],
-            )?;
-
-            conn.execute(
-                "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    slug,
-                    version,
-                    requested_by,
-                    format!("Requested {role} review ({target}): {note}"),
-                    now
-                ],
+                "INSERT INTO reviews (feature_slug, target, version, role, json) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(feature_slug, target, version, role) DO UPDATE SET json = excluded.json",
+                params![slug, review.target, review.version, review.role, serde_json::to_string(review).unwrap()],
             )?;
         }
-
-        Ok(SpecialistReview {
-            role: role.to_string(),
-            target: target.to_string(),
-            version,
-            status: "pending".into(),
-            requested_by: requested_by.to_string(),
-            assignee: assignee.map(|s| s.to_string()),
-            note: note.to_string(),
-            signed_off_by: None,
-        })
-    }
-
-    pub fn sign_off_review(
-        &self,
-        slug: &str,
-        target: &str,
-        version: i64,
-        role: &str,
-        actor: &str,
-    ) -> Result<Option<SpecialistReview>> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "UPDATE reviews SET status = 'signed-off', signed_off_by = ?1
-             WHERE feature_slug = ?2 AND target = ?3 AND version = ?4 AND role = ?5",
-            params![actor, slug, target, version, role],
-        )?;
-
-        conn.execute(
-            "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                slug,
-                version,
-                actor,
-                format!("{role} signed off ({target}) by @{actor}."),
-                now
-            ],
-        )?;
-
-        let review = conn
-            .query_row(
-                "SELECT role, target, version, status, requested_by, assignee, note, signed_off_by
-                 FROM reviews WHERE feature_slug = ?1 AND target = ?2 AND version = ?3 AND role = ?4",
-                params![slug, target, version, role],
-                |row| {
-                    Ok(SpecialistReview {
-                        role: row.get(0)?,
-                        target: row.get(1)?,
-                        version: row.get(2)?,
-                        status: row.get(3)?,
-                        requested_by: row.get(4)?,
-                        assignee: row.get(5)?,
-                        note: row.get(6)?,
-                        signed_off_by: row.get(7)?,
-                    })
-                },
-            )
-            .ok();
-
-        Ok(review)
-    }
-
-    pub fn record_e2e(&self, slug: &str, result: &E2ERunResult) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO e2e_results (feature_slug, version, result_json)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(feature_slug, version)
-             DO UPDATE SET result_json = excluded.result_json",
-            params![slug, result.version, serde_json::to_string(result).unwrap()],
-        )?;
-
-        let label = if result.passed { "PASSED" } else { "FAILED" };
-        conn.execute(
-            "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                slug,
-                result.version,
-                result.ran_by,
-                format!(
-                    "E2E {label} ({}/{} checks) on v{}.",
-                    result.passed_count, result.total, result.version
-                ),
-                now
-            ],
+        self.add_comment(
+            slug,
+            review.version,
+            &review.requested_by,
+            &format!("Requested {} review ({}): {}", review.role, review.target, review.note),
+            None,
+            true,
         )?;
         Ok(())
     }
 
-    pub fn save_version(&self, slug: &str, version: &PrototypeVersion) -> Result<()> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let kind_str = match version.kind {
-            ArtifactKind::StaticHtml => "static-html",
-            ArtifactKind::Graphic => "graphic",
-            ArtifactKind::FullstackPreview => "fullstack-preview",
+    pub fn sign_off_review(&self, slug: &str, target: &str, version: i64, role: &str, actor: &str) -> Result<bool> {
+        let updated = {
+            let conn = self.conn.lock().expect("db lock");
+            let json: Option<String> = conn
+                .query_row(
+                    "SELECT json FROM reviews WHERE feature_slug = ?1 AND target = ?2 AND version = ?3 AND role = ?4",
+                    params![slug, target, version, role],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match json.and_then(|j| serde_json::from_str::<SpecialistReview>(&j).ok()) {
+                Some(mut r) => {
+                    r.status = "signed-off".into();
+                    r.signed_off_by = Some(actor.into());
+                    conn.execute(
+                        "UPDATE reviews SET json = ?1 WHERE feature_slug = ?2 AND target = ?3 AND version = ?4 AND role = ?5",
+                        params![serde_json::to_string(&r).unwrap(), slug, target, version, role],
+                    )?;
+                    true
+                }
+                None => false,
+            }
         };
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO versions (feature_slug, version, label, kind, title, summary, created_at, author, html_content, image_data_url, preview_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(feature_slug, version)
-             DO UPDATE SET kind = excluded.kind, title = excluded.title, summary = excluded.summary, html_content = excluded.html_content, image_data_url = excluded.image_data_url",
-            params![
-                slug,
-                version.version,
-                version.label,
-                kind_str,
-                version.title,
-                version.summary,
-                version.created_at,
-                version.author,
-                version.html_content,
-                version.image_data_url,
-                version.preview_url
-            ],
-        )?;
-        conn.execute(
-            "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-            params![
-                uuid::Uuid::new_v4().to_string(),
-                slug,
-                version.version,
-                version.author,
-                format!("Published {}: {}", version.label, version.summary),
-                now
-            ],
+        if updated {
+            self.add_comment(slug, version, actor, &format!("{role} signed off ({target})."), None, true)?;
+        }
+        Ok(updated)
+    }
+
+    pub fn record_e2e(&self, slug: &str, res: &E2ERunResult) -> Result<()> {
+        {
+            let conn = self.conn.lock().expect("db lock");
+            conn.execute(
+                "INSERT INTO e2e_results (feature_slug, version, json) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(feature_slug, version) DO UPDATE SET json = excluded.json",
+                params![slug, res.version, serde_json::to_string(res).unwrap()],
+            )?;
+        }
+        let label = if res.passed { "PASSED" } else { "FAILED" };
+        self.add_comment(
+            slug,
+            res.version,
+            &res.ran_by,
+            &format!("E2E {label} ({}/{}) on v{}.", res.passed_count, res.total, res.version),
+            None,
+            true,
         )?;
         Ok(())
     }
 
-    pub fn approve_version(&self, slug: &str, version: i64, actor: &str) -> Result<Option<Feature>> {
-        let now = chrono::Utc::now().to_rfc3339();
+    pub fn approve_version(&self, slug: &str, version: i64, actor: &str) -> Result<()> {
         {
             let conn = self.conn.lock().expect("db lock");
+            let process_json: String =
+                conn.query_row("SELECT process_json FROM features WHERE slug = ?1", params![slug], |r| r.get(0))?;
+            let mut process: Map<String, Value> = serde_json::from_str(&process_json).unwrap_or_default();
+            process.insert("stage".into(), Value::String("approved".into()));
             conn.execute(
-                "UPDATE features SET approved_version = ?1, approved_by = ?2, approved_at = ?3 WHERE slug = ?4",
-                params![version, actor, now, slug],
-            )?;
-            conn.execute(
-                "INSERT INTO comments (id, feature_slug, version, author, body, created_at, is_system)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
-                params![
-                    uuid::Uuid::new_v4().to_string(),
-                    slug,
-                    version,
-                    actor,
-                    format!("Approved v{version} by @{actor} for release."),
-                    now
-                ],
+                "UPDATE features SET approved_version = ?1, approved_by = ?2, approved_at = ?3, process_json = ?4 WHERE slug = ?5",
+                params![version, actor, now(), serde_json::to_string(&process).unwrap(), slug],
             )?;
         }
-        self.get_feature(slug)
+        self.add_comment(slug, version, actor, &format!("Approved v{version} for release."), None, true)?;
+        Ok(())
     }
 }

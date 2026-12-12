@@ -1,12 +1,11 @@
-import { INITIAL_SAMPLE_FEATURE } from '../sampleData';
+import { createSampleFeature } from '../sampleData';
 import type {
   AuthUser,
-  BriefState,
   E2ERunResult,
   Feature,
   FeedbackComment,
-  ImplementationPlan,
   PinPoint,
+  ProcessState,
   PrototypeVersion,
   PublishVersionInput,
   SpecialistReview,
@@ -15,7 +14,7 @@ import type {
 import type { GitHubCodeStore } from './githubCodeStore';
 import type { SyncStatus, WorkspaceProvider } from './workspaceProvider';
 
-const LOCAL_STORE_KEY = 'vps_studio_process_store_v1';
+const LOCAL_STORE_KEY = 'vps_studio_store_v2';
 const SERVER_URL_KEY = 'vps_studio_server_url';
 
 export function getStudioServerUrl(): string {
@@ -29,31 +28,33 @@ export function saveStudioServerUrl(url: string): void {
   localStorage.setItem(SERVER_URL_KEY, url.trim().replace(/\/+$/, ''));
 }
 
+const now = (): string => new Date().toISOString();
+const uid = (p: string): string => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
 /**
- * Veeva Product Studio provider:
- * - Holds ALL production-process data inside the Studio backend (Rust + SQLite)
- *   or its local browser store when running standalone without a backend URL.
- * - Uses GitHub ONLY for source/prototype code via GitHubCodeStore (zero GitHub Issues).
+ * Veeva Product Studio is the system of record for the production process.
+ * - Rust + SQLite backend when a Studio Server URL is configured (multi-computer).
+ * - Local browser store otherwise (standalone demo on GitHub Pages).
+ * GitHub is only used for code via GitHubCodeStore.
  */
 export class StudioWorkspaceProvider implements WorkspaceProvider {
-  readonly name = 'Veeva Product Studio';
   private codeStore: GitHubCodeStore;
-  private featuresCache: Feature[] = [];
-  private syncStatus: SyncStatus = 'local-studio';
+  private cache: Feature[] = [];
+  private status: SyncStatus = 'local-studio';
 
   constructor(codeStore: GitHubCodeStore) {
     this.codeStore = codeStore;
   }
 
   getSyncStatus(): SyncStatus {
-    return this.syncStatus;
+    return this.status;
   }
 
-  async getCurrentUser(): Promise<AuthUser | null> {
+  getCurrentUser(): Promise<AuthUser | null> {
     return this.codeStore.getCurrentUser();
   }
 
-  async signInWithToken(token: string): Promise<AuthUser> {
+  signInWithToken(token: string): Promise<AuthUser> {
     return this.codeStore.signInWithToken(token);
   }
 
@@ -61,436 +62,295 @@ export class StudioWorkspaceProvider implements WorkspaceProvider {
     this.codeStore.signOut();
   }
 
-  private loadLocalStore(): Feature[] {
+  private get remote(): boolean {
+    return this.status === 'rust-server' && Boolean(getStudioServerUrl());
+  }
+
+  private async actor(fallback: string): Promise<string> {
+    return (await this.codeStore.getCurrentUser())?.login ?? fallback;
+  }
+
+  private find(slug: string): Feature {
+    const f = this.cache.find((x) => x.slug === slug);
+    if (!f) throw new Error(`Unknown feature: ${slug}`);
+    return f;
+  }
+
+  private persist(): void {
+    if (this.remote) return;
+    try {
+      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(this.cache));
+    } catch {
+      // Storage quota exceeded (large screenshots); keep in memory.
+    }
+  }
+
+  private loadLocal(): Feature[] {
     try {
       const raw = localStorage.getItem(LOCAL_STORE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Feature[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length) return parsed;
       }
     } catch {
-      // ignore corrupted storage
+      // ignore corrupt data
     }
-    const seed = [structuredClone(INITIAL_SAMPLE_FEATURE)];
-    this.saveLocalStore(seed);
-    return seed;
+    return [createSampleFeature()];
   }
 
-  private saveLocalStore(features: Feature[]): void {
-    try {
-      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(features));
-    } catch {
-      // ignore quota errors
-    }
-  }
-
-  private async apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const baseUrl = getStudioServerUrl();
-    if (!baseUrl) {
-      throw new Error('NO_SERVER_URL');
-    }
+  private async api<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const base = getStudioServerUrl();
+    if (!base) throw new Error('No Studio server configured');
     const user = await this.codeStore.getCurrentUser();
-    const headers: Record<string, string> = {
-      ...(init.headers as Record<string, string> | undefined),
-    };
-    if (init.body && !headers['Content-Type']) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (user?.login) {
-      headers['X-Studio-User'] = user.login;
-    }
-
-    const res = await fetch(`${baseUrl}${path}`, { ...init, headers });
+    const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+    if (init.body) headers['Content-Type'] = 'application/json';
+    if (user?.login) headers['X-Studio-User'] = user.login;
+    const res = await fetch(`${base}${path}`, { ...init, headers });
     if (!res.ok) {
-      throw new Error(`Studio API ${res.status}`);
+      const text = await res.text().catch(() => '');
+      throw new Error(`Studio server ${res.status}${text ? `: ${text}` : ''}`);
     }
     return (await res.json()) as T;
   }
 
-  private async mergeGitHubCodeVersions(features: Feature[]): Promise<Feature[]> {
-    for (const feature of features) {
-      const repoVersions = await this.codeStore.fetchVersionsForSlug(feature.slug);
-      if (repoVersions.length > 0) {
-        const byVersion = new Map<number, PrototypeVersion>();
-        for (const v of feature.versions) byVersion.set(v.version, v);
-        for (const rv of repoVersions) byVersion.set(rv.version, rv);
-        feature.versions = Array.from(byVersion.values()).sort((a, b) => a.version - b.version);
-      }
+  private async mergeRepoCode(features: Feature[]): Promise<Feature[]> {
+    for (const f of features) {
+      const repo = await this.codeStore.fetchVersionsForSlug(f.slug);
+      if (!repo.length) continue;
+      const byNum = new Map<number, PrototypeVersion>();
+      for (const v of f.versions) byNum.set(v.version, v);
+      for (const v of repo) byNum.set(v.version, { ...byNum.get(v.version), ...v });
+      f.versions = [...byNum.values()].sort((a, b) => a.version - b.version);
     }
     return features;
   }
 
   async listFeatures(): Promise<Feature[]> {
-    const baseUrl = getStudioServerUrl();
-    if (baseUrl) {
+    if (getStudioServerUrl()) {
       try {
-        const features = await this.apiRequest<Feature[]>('/api/features');
-        this.syncStatus = 'rust-server';
-        this.featuresCache = await this.mergeGitHubCodeVersions(features);
-        return this.featuresCache;
+        const features = await this.api<Feature[]>('/api/features');
+        this.status = 'rust-server';
+        this.cache = await this.mergeRepoCode(features);
+        return this.cache;
       } catch {
-        // Fall through to built-in local Studio store if server is unreachable
+        // fall back to local store
       }
     }
-
-    this.syncStatus = 'local-studio';
-    const local = this.loadLocalStore();
-    this.featuresCache = await this.mergeGitHubCodeVersions(local);
-    return this.featuresCache;
+    this.status = 'local-studio';
+    this.cache = await this.mergeRepoCode(this.loadLocal());
+    return this.cache;
   }
 
-  async saveBriefAndPlan(
-    slug: string,
-    title: string,
-    brief: BriefState,
-    plan?: ImplementationPlan
-  ): Promise<Feature> {
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const updated = await this.apiRequest<Feature>(
-        `/api/features/${encodeURIComponent(slug)}/brief`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ title, brief, plan }),
-        }
-      );
-      const idx = this.featuresCache.findIndex((f) => f.slug === slug);
-      if (idx >= 0) this.featuresCache[idx] = { ...this.featuresCache[idx], ...updated };
-      else this.featuresCache.push(updated);
-      return updated;
+  async saveProcess(slug: string, title: string, process: ProcessState): Promise<void> {
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(slug)}/process`, {
+        method: 'PUT',
+        body: JSON.stringify({ title, process }),
+      });
     }
-
-    let existing = this.featuresCache.find((f) => f.slug === slug);
+    const existing = this.cache.find((f) => f.slug === slug);
     if (existing) {
-      existing.title = title;
-      existing.brief = structuredClone(brief);
-      if (plan) existing.plan = structuredClone(plan);
+      Object.assign(existing, structuredClone(process), { title });
     } else {
-      existing = {
+      this.cache.push({
         slug,
         title,
-        brief: structuredClone(brief),
-        plan: plan ? structuredClone(plan) : undefined,
+        ...structuredClone(process),
         versions: [],
         comments: [],
         reviews: [],
         e2eResults: {},
-      };
-      this.featuresCache.push(existing);
+      });
     }
-    this.saveLocalStore(this.featuresCache);
-    return existing;
-  }
-
-  async greenlightPlan(featureSlug: string): Promise<Feature> {
-    const user = await this.codeStore.getCurrentUser();
-    const actor = user?.login ?? 'creator';
-
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const updated = await this.apiRequest<Feature>(
-        `/api/features/${encodeURIComponent(featureSlug)}/greenlight`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ actor }),
-        }
-      );
-      const idx = this.featuresCache.findIndex((f) => f.slug === featureSlug);
-      if (idx >= 0) this.featuresCache[idx] = updated;
-      return updated;
-    }
-
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (!feature) throw new Error('Feature not found.');
-    if (!feature.plan) {
-      feature.plan = { architecture: '', dataModel: '', uiFlow: '', testStrategy: '' };
-    }
-    feature.plan.greenlitBy = actor;
-    feature.plan.greenlitAt = new Date().toISOString();
-    feature.comments.push({
-      id: `sys-${Date.now()}`,
-      author: actor,
-      version: 1,
-      body: `Greenlit implementation plan by @${actor}.`,
-      createdAt: new Date().toISOString(),
-      isSystem: true,
-    });
-    this.saveLocalStore(this.featuresCache);
-    return feature;
+    this.persist();
   }
 
   async publishVersion(input: PublishVersionInput): Promise<PrototypeVersion> {
+    const feature = this.find(input.featureSlug);
     const user = await this.codeStore.getCurrentUser();
-    const feature = this.featuresCache.find((f) => f.slug === input.featureSlug);
-    const nextNum = feature
-      ? feature.versions.reduce((max, v) => Math.max(max, v.version), 0) + 1
-      : 1;
     const author = user?.login ?? 'creator';
+    const next = feature.versions.reduce((m, v) => Math.max(m, v.version), 0) + 1;
 
-    // Push code to GitHub if signed in with GitHub token; otherwise create version in Studio Store
-    let published: PrototypeVersion;
-    if (user) {
-      published = await this.codeStore.publishCodeVersion(input, nextNum, author);
-    } else {
-      published = {
-        version: nextNum,
-        label: `v${nextNum}`,
-        kind: input.kind,
-        title: input.title,
-        summary: input.summary,
-        createdAt: new Date().toISOString(),
-        author,
-        htmlContent: input.htmlContent,
-        imageDataUrl: input.imageDataUrl,
-        previewUrl: input.previewUrl,
-      };
-    }
+    const version: PrototypeVersion = user
+      ? await this.codeStore.publishCodeVersion(input, next, author)
+      : {
+          version: next,
+          label: `v${next}`,
+          kind: input.kind,
+          title: input.title,
+          summary: input.summary,
+          createdAt: now(),
+          author,
+          htmlContent: input.htmlContent,
+          imageDataUrl: input.imageDataUrl,
+          previewUrl: input.previewUrl,
+        };
 
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      await this.apiRequest(
-        `/api/features/${encodeURIComponent(input.featureSlug)}/versions`,
-        {
-          method: 'POST',
-          body: JSON.stringify(published),
-        }
-      );
-    }
-
-    if (feature) {
-      feature.versions.push(published);
-      feature.comments.push({
-        id: `pub-${Date.now()}`,
-        author,
-        version: published.version,
-        body: `Published ${published.label}: ${published.summary}`,
-        createdAt: published.createdAt,
-        isSystem: true,
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(input.featureSlug)}/versions`, {
+        method: 'POST',
+        body: JSON.stringify(version),
       });
     }
-    this.saveLocalStore(this.featuresCache);
-    return published;
+    feature.versions.push(version);
+    feature.comments.push({
+      id: uid('pub'),
+      author,
+      version: next,
+      body: `Published ${version.label}: ${version.summary}`,
+      createdAt: version.createdAt,
+      isSystem: true,
+    });
+    this.persist();
+    return version;
   }
 
   async addComment(
-    featureSlug: string,
+    slug: string,
     version: number,
     body: string,
-    pin?: PinPoint
+    opts: { pin?: PinPoint; isSystem?: boolean } = {}
   ): Promise<FeedbackComment> {
-    const user = await this.codeStore.getCurrentUser();
-    const author = user?.login ?? 'pm-user';
-
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const comment = await this.apiRequest<FeedbackComment>(
-        `/api/features/${encodeURIComponent(featureSlug)}/comments`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ version, body: body.trim(), pin, author }),
-        }
-      );
-      this.featuresCache.find((f) => f.slug === featureSlug)?.comments.push(comment);
-      return comment;
-    }
-
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (!feature) throw new Error('Feature not found.');
-    const comment: FeedbackComment = {
-      id: `c-${Date.now()}`,
+    const feature = this.find(slug);
+    const author = await this.actor('pm-user');
+    let comment: FeedbackComment = {
+      id: uid('c'),
       author,
       version,
       body: body.trim(),
-      createdAt: new Date().toISOString(),
-      pin,
+      createdAt: now(),
+      pin: opts.pin,
+      isSystem: opts.isSystem || undefined,
     };
+    if (this.remote) {
+      comment = await this.api<FeedbackComment>(`/api/features/${encodeURIComponent(slug)}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({ version, body: comment.body, pin: opts.pin, isSystem: Boolean(opts.isSystem) }),
+      });
+    }
     feature.comments.push(comment);
-    this.saveLocalStore(this.featuresCache);
+    this.persist();
     return comment;
   }
 
-  async requestSpecialistReview(
-    featureSlug: string,
-    target: 'plan' | 'version',
+  async requestReview(
+    slug: string,
+    target: string,
     version: number,
     role: SpecialistRole,
     note: string,
     assignee?: string
   ): Promise<SpecialistReview> {
-    const user = await this.codeStore.getCurrentUser();
-    const actor = user?.login ?? 'creator';
-    const cleanAssignee = assignee?.replace(/^@/, '').trim() || undefined;
-
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const review = await this.apiRequest<SpecialistReview>(
-        `/api/features/${encodeURIComponent(featureSlug)}/reviews`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            target,
-            version,
-            role,
-            note: note.trim(),
-            assignee: cleanAssignee,
-            requestedBy: actor,
-          }),
-        }
-      );
-      const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-      if (feature) {
-        const idx = feature.reviews.findIndex(
-          (r) => r.role === role && r.target === target && r.version === version
-        );
-        if (idx >= 0) feature.reviews[idx] = review;
-        else feature.reviews.push(review);
-      }
-      return review;
-    }
-
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (!feature) throw new Error('Feature not found.');
+    const feature = this.find(slug);
+    const actor = await this.actor('creator');
     const review: SpecialistReview = {
       role,
       target,
       version,
       status: 'pending',
       requestedBy: actor,
-      assignee: cleanAssignee,
+      assignee: assignee?.replace(/^@/, '').trim() || undefined,
       note: note.trim(),
     };
-    const idx = feature.reviews.findIndex(
-      (r) => r.role === role && r.target === target && r.version === version
-    );
-    if (idx >= 0) feature.reviews[idx] = review;
-    else feature.reviews.push(review);
-
-    feature.comments.push({
-      id: `rev-${Date.now()}`,
-      author: actor,
-      version,
-      body: `Requested ${role} review (${target}): ${note.trim()}`,
-      createdAt: new Date().toISOString(),
-      isSystem: true,
-    });
-    this.saveLocalStore(this.featuresCache);
-    return review;
-  }
-
-  async signOffReview(
-    featureSlug: string,
-    target: 'plan' | 'version',
-    version: number,
-    role: SpecialistRole
-  ): Promise<SpecialistReview> {
-    const user = await this.codeStore.getCurrentUser();
-    const actor = user?.login ?? 'specialist';
-
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const review = await this.apiRequest<SpecialistReview>(
-        `/api/features/${encodeURIComponent(featureSlug)}/reviews/signoff`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ target, version, role, signedOffBy: actor }),
-        }
-      );
-      const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-      const local = feature?.reviews.find(
-        (r) => r.role === role && r.target === target && r.version === version
-      );
-      if (local) {
-        local.status = 'signed-off';
-        local.signedOffBy = actor;
-      }
-      return review;
-    }
-
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (!feature) throw new Error('Feature not found.');
-    let review = feature.reviews.find(
-      (r) => r.role === role && r.target === target && r.version === version
-    );
-    if (!review) {
-      review = {
-        role,
-        target,
-        version,
-        status: 'signed-off',
-        requestedBy: actor,
-        note: '',
-        signedOffBy: actor,
-      };
-      feature.reviews.push(review);
-    } else {
-      review.status = 'signed-off';
-      review.signedOffBy = actor;
-    }
-    feature.comments.push({
-      id: `sign-${Date.now()}`,
-      author: actor,
-      version,
-      body: `${role} signed off (${target}) by @${actor}.`,
-      createdAt: new Date().toISOString(),
-      isSystem: true,
-    });
-    this.saveLocalStore(this.featuresCache);
-    return review;
-  }
-
-  async recordE2EResult(featureSlug: string, result: E2ERunResult): Promise<E2ERunResult> {
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      await this.apiRequest(
-        `/api/features/${encodeURIComponent(featureSlug)}/e2e`,
-        {
-          method: 'POST',
-          body: JSON.stringify(result),
-        }
-      );
-    }
-
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (feature) {
-      feature.e2eResults[result.version] = result;
-      const label = result.passed ? 'PASSED' : 'FAILED';
-      feature.comments.push({
-        id: `e2e-${Date.now()}`,
-        author: result.ranBy,
-        version: result.version,
-        body: `E2E ${label} (${result.passedCount}/${result.total} checks) on v${result.version}.`,
-        createdAt: result.ranAt,
-        isSystem: true,
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(slug)}/reviews`, {
+        method: 'POST',
+        body: JSON.stringify(review),
       });
-      this.saveLocalStore(this.featuresCache);
     }
-    return result;
+    feature.reviews = feature.reviews.filter(
+      (r) => !(r.role === role && r.target === target && r.version === version)
+    );
+    feature.reviews.push(review);
+    feature.comments.push({
+      id: uid('rev'),
+      author: actor,
+      version,
+      body: `Requested ${role} review (${target}): ${review.note}`,
+      createdAt: now(),
+      isSystem: true,
+    });
+    this.persist();
+    return review;
   }
 
-  async approveVersion(featureSlug: string, version: number): Promise<Feature> {
-    const user = await this.codeStore.getCurrentUser();
-    const actor = user?.login ?? 'pm-user';
-
-    if (this.syncStatus === 'rust-server' && getStudioServerUrl()) {
-      const updated = await this.apiRequest<Feature>(
-        `/api/features/${encodeURIComponent(featureSlug)}/approve`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ version, approvedBy: actor }),
-        }
-      );
-      const idx = this.featuresCache.findIndex((f) => f.slug === featureSlug);
-      if (idx >= 0) this.featuresCache[idx] = updated;
-      return updated;
+  async signOffReview(slug: string, target: string, version: number, role: SpecialistRole): Promise<void> {
+    const feature = this.find(slug);
+    const actor = await this.actor('specialist');
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(slug)}/reviews/signoff`, {
+        method: 'POST',
+        body: JSON.stringify({ target, version, role }),
+      });
     }
+    const r = feature.reviews.find((x) => x.role === role && x.target === target && x.version === version);
+    if (r) {
+      r.status = 'signed-off';
+      r.signedOffBy = actor;
+    }
+    feature.comments.push({
+      id: uid('sign'),
+      author: actor,
+      version,
+      body: `${role} signed off (${target}).`,
+      createdAt: now(),
+      isSystem: true,
+    });
+    this.persist();
+  }
 
-    const feature = this.featuresCache.find((f) => f.slug === featureSlug);
-    if (!feature) throw new Error('Feature not found.');
+  async recordE2EResult(slug: string, result: E2ERunResult): Promise<void> {
+    const feature = this.find(slug);
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(slug)}/e2e`, {
+        method: 'POST',
+        body: JSON.stringify(result),
+      });
+    }
+    feature.e2eResults[result.version] = result;
+    feature.comments.push({
+      id: uid('e2e'),
+      author: result.ranBy,
+      version: result.version,
+      body: `E2E ${result.passed ? 'PASSED' : 'FAILED'} (${result.passedCount}/${result.total}) on v${result.version}.`,
+      createdAt: result.ranAt,
+      isSystem: true,
+    });
+    this.persist();
+  }
+
+  async approveVersion(slug: string, version: number): Promise<void> {
+    const feature = this.find(slug);
+    const actor = await this.actor('pm-user');
+    if (this.remote) {
+      await this.api(`/api/features/${encodeURIComponent(slug)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ version }),
+      });
+    }
     feature.approvedVersion = version;
     feature.approvedBy = actor;
-    feature.approvedAt = new Date().toISOString();
+    feature.approvedAt = now();
+    feature.stage = 'approved';
     feature.comments.push({
-      id: `app-${Date.now()}`,
+      id: uid('app'),
       author: actor,
       version,
-      body: `Approved v${version} by @${actor} for release.`,
+      body: `Approved v${version} for release.`,
       createdAt: feature.approvedAt,
       isSystem: true,
     });
-    this.saveLocalStore(this.featuresCache);
-    return feature;
+    this.persist();
+  }
+
+  async snapshotUrl(url: string): Promise<string> {
+    if (!this.remote) {
+      throw new Error('URL snapshots need the Studio server. Paste a screenshot (Cmd+V) instead.');
+    }
+    const res = await this.api<{ dataUrl: string }>('/api/snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    return res.dataUrl;
   }
 }

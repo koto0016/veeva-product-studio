@@ -1,6 +1,7 @@
 FROM rust:1.83-slim AS builder
 WORKDIR /app
 COPY prototypes ./prototypes
+COPY seed ./seed
 COPY server ./server
 WORKDIR /app/server
 RUN cargo build --release
